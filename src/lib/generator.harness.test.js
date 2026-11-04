@@ -499,7 +499,7 @@ describe('generator harness — holiday wiring', () => {
     expect(qInput.ayPriorTotals[rA.id]).toBeUndefined();
   });
 
-  it('score()\'s holiday nudge never runs BACKWARDS on the resident carrying the AY holiday load', () => {
+  it('score()\'s holiday nudge never runs BACKWARDS on the resident carrying the AY holiday load', async () => {
     // score() is a closure over generator state and can't be called from a test, so this observes
     // the term through generator OUTPUT. The two arms are identical in every input except the one
     // that drives holidayYearly:
@@ -537,6 +537,7 @@ describe('generator harness — holiday wiring', () => {
     // and failed because only one of them was ever eligible there at all.
     const counts = {};
     for (const seed of seeds) {
+      await new Promise(resolve => setImmediate(resolve)); // macrotask per seed (CLAUDE.md: `Timeout calling "onTaskUpdate"`)
       const { schedule } = generateSchedule({ ...fixture, ayConf: armA, rng: mulberry32(seed) });
       for (const r of fixture.allResidents) if (schedule[r.id]?.[holiday]) counts[r.id] = (counts[r.id] || 0) + 1;
     }
@@ -558,6 +559,7 @@ describe('generator harness — holiday wiring', () => {
 
     let withoutPriorHolidays = 0, withPriorHolidays = 0;
     for (const seed of seeds) {
+      await new Promise(resolve => setImmediate(resolve));
       const a = generateSchedule({ ...fixture, ayConf: armA, blocksHistory: history, rng: mulberry32(seed) }).schedule;
       const b = generateSchedule({ ...fixture, ayConf: armB, blocksHistory: history, rng: mulberry32(seed) }).schedule;
       if (a[loadedId]?.[holiday]) withoutPriorHolidays++;

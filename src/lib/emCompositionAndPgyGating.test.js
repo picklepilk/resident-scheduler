@@ -195,7 +195,7 @@ describe('2b-2 PGY gating pool-restrict — generator behavior', () => {
     }
   });
 
-  it('with near-zero EM PGY-3 supply (a single PGY-3 across the whole block), the PGY-2 POD fallback path is reachable', () => {
+  it('with near-zero EM PGY-3 supply (a single PGY-3 across the whole block), the PGY-2 POD fallback path is reachable', async () => {
     // Demote every EM Home PGY-3 EXCEPT ONE to an ineligible category. A flat zero PGY-3 supply
     // would only ever let POD's requirement be met on its own Wellness Wednesday (the sole
     // WW-substitute day) — narrowForPgyGate deliberately EXEMPTS that day entirely (it's the
@@ -224,6 +224,7 @@ describe('2b-2 PGY gating pool-restrict — generator behavior', () => {
     const seeds = [1, 2, 3, 4, 5];
     let totalFallbacks = 0;
     for (const seed of seeds) {
+      await new Promise(resolve => setImmediate(resolve)); // macrotask per seed (CLAUDE.md: `Timeout calling "onTaskUpdate"`)
       const { schedule, report } = generateSchedule({ ...fx, allResidents, rng: mulberry32(seed) });
       expect(schedule).toBeTruthy();
       expect(Array.isArray(report.pgyFallbacks)).toBe(true);

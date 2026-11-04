@@ -236,10 +236,11 @@ function renderVariantMarkdown(res) {
 }
 
 (RUN_PARITY ? describe : describe.skip)('optimality gap — JS local vs. CP-SAT bound probe', () => {
-  it('measures coverageMiss/underTargetCore/deficitCoreUnits best-achievable + proven bound per fixture', () => {
+  it('measures coverageMiss/underTargetCore/deficitCoreUnits best-achievable + proven bound per fixture', async () => {
     mkdirSync(OUT_DIR, { recursive: true });
     const results = [];
     for (const variant of VARIANTS) {
+      await new Promise(resolve => setImmediate(resolve)); // macrotask per variant, as in engineHeadToHead.test.js
       const res = runVariant(variant);
       results.push(res);
 

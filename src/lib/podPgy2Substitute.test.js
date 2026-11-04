@@ -111,7 +111,7 @@ describe('R5: POD PGY-2 substitute — generator behavior (conferenceBlock fixtu
     }
   });
 
-  it('with near-zero PGY-3 supply (a single PGY-3 across the whole block), the ACEP-window POD substitute path is reachable, every entry is a genuine no-PGY-3-available case, and none leaves a surviving hard composition warning on that exact shift/date', () => {
+  it('with near-zero PGY-3 supply (a single PGY-3 across the whole block), the ACEP-window POD substitute path is reachable, every entry is a genuine no-PGY-3-available case, and none leaves a surviving hard composition warning on that exact shift/date', async () => {
     const fx = makeFixture('conferenceBlock');
     const keepPgy3Id = fx.allResidents.find(r => r.category === 'EM_HOME' && r.pgy === 3)?.id;
     const allResidents = fx.allResidents.map(r =>
@@ -122,6 +122,7 @@ describe('R5: POD PGY-2 substitute — generator behavior (conferenceBlock fixtu
     const seeds = [1, 2, 3, 4, 5];
     let totalSubs = 0;
     for (const seed of seeds) {
+      await new Promise(resolve => setImmediate(resolve)); // macrotask per seed (CLAUDE.md: `Timeout calling "onTaskUpdate"`)
       const { schedule, report } = generateSchedule({ ...fx, allResidents, rng: mulberry32(seed), repair: true });
       expect(Array.isArray(report.podSubstitutes)).toBe(true);
       totalSubs += report.podSubstitutes.length;
