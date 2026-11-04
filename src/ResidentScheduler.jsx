@@ -12672,7 +12672,7 @@ function AyFairnessLedgerCard({ ledger }) {
   );
 }
 
-function DashboardTab({ block, updateBlock, updateBlockTracked, allResidents, schedulableCount, ayConf, dayRules, issueCounts, coverage, blocksHistory, loadBlock, toggleBlockPublished, deleteBlockSnapshot, setTab,
+export function DashboardTab({ block, updateBlock, updateBlockTracked, allResidents, schedulableCount, ayConf, dayRules, issueCounts, coverage, blocksHistory, loadBlock, toggleBlockPublished, deleteBlockSnapshot, setTab,
   emRoster, setEmRoster, setBlocksHistory, ayData, updateAyData, moveGuard, appSettings, setAppSettings, onSaveBlock, onNewBlock, showToast, blockSaveState, onBlockReset, deleteCurrentBlock, currentSnapPublished, setImportLog, importLog, onRequestSickCallCover, viewer, stepHandlers, liveSetup, onNavigateFix, onPeekBlock, peek }) {
   const progress     = getBlockProgress(block.startDate, block.endDate);
   const confsInBlock = getConferencesInBlock(block.startDate, block.endDate, ayConf);
