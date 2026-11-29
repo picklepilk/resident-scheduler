@@ -38,6 +38,7 @@ import { splitCsvLine, splitName, matchCategory, parseRosterText, parseDateRange
 import { stripNameSuffix, nameTokenSet, tokensIntersect, matchRosterByName } from './lib/nameMatch.js';
 import { normalizeVarietyRule, varietyStats, DEFAULT_VARIETY_RULE, VARIETY_MAX_VALUE } from './lib/variety.js';
 import { computeQualityMetrics, computeQualityVector, betterQuality, nightRunsOf, nightFragmentationCost } from './lib/scheduleQuality.js';
+import { DEFAULT_STINT_OPTS, nightShares, orderForNights, planStints, stintStartOrder } from './lib/nightStints.js';
 import { buildLastGenerated, sinceGenerateRows, revertRows } from './lib/sinceGenerate.js';
 import { diffSchedules, buildRulePriorityVariants, rankSweepCandidates, isBetterThanBaseline } from './lib/optimizerSweep.js';
 import { mulberry32 } from './lib/rng.js';
@@ -1683,6 +1684,10 @@ function weeklyHourStats(rs) {
 // (12) is allowed ONLY AS NEEDED to fill a coverage minimum nothing else can fill (generator: the
 // asNeededFallback pool; validateAll: an `asNeededException` warn per night above the target); more than
 // `maxPerBlock` is a hard `nightsTotalBlock` error. maxRun (6 per contiguous run) is unchanged.
+// Round 3 G2 "night stints first" (generateSchedule > nightStintPass). Ships OFF; turn on only after the measurement gate
+// (src/lib/generator.nightStints.test.js, NIGHT_STINTS_MEASURE=1). Passed to the generator as the plain boolean arg
+// `nightStints`, so Web Workers and report.replay (which re-spread the same args) reproduce it exactly.
+export const NIGHT_STINTS_ENABLED = false;
 export const NIGHT_RULES = { minRun: 5, idealRun: 6, maxRun: 6, postNightDayRestH: 24, targetPerBlock: 6, maxPerBlock: 12 };
 export const NIGHT_ABOVE_TARGET_LABEL = 'Night above 6 this block';
 // One full weekend off per block (chief decision 2026-11-01): the GOAL (Settings toggle enforceWeekendOff), broken only to
@@ -7570,6 +7575,113 @@ export function generateSchedule({ allResidents, block, coverage = {}, eligOverr
     }
   }
 
+  // "Night stints first" (round 3 G2, flag nightStints, default OFF): before the normal passes, place each
+  // night-eligible resident's fair share of nights as ONE run (3-6 nights; longer shares split into 3-4 night
+  // stints), so the draft starts with the night shape the chief wants instead of scattered 1-2 night runs.
+  // Fills coverage MINIMUMS only (never tops up, never exceeds max), night shifts only. Every hard rule comes
+  // from the generator's own CANDIDATE_POOL_STAGES via firstBlockingReason (the per-resident walk of the same
+  // stage list candidatePool uses; every stage is a per-resident filter, so "passes every stage and has no
+  // postNightRest violation" == "is in candidatePool(shift, ds).candidates"), asked FRESH for each cell in date
+  // order; the hard seniority composition (narrowForSeniority) is applied as in fillDayPass. No as-needed
+  // gates here (as-needed breaks happen only in the normal pass, to fill a minimum). A stint that cannot reach
+  // minLen consecutive nights is undone cell by cell with unassignCell (the exact inverse of assignCell, same
+  // counters) and the next start date is tried. Whatever minimums stay open fall through to the 'min' pass.
+  // rng: exactly one draw per night-eligible resident (orderForNights) and none anywhere else.
+  function nightStintPass() {
+    const so = nightStints === true ? {} : nightStints;
+    const sopts = { ...DEFAULT_STINT_OPTS, ...so };
+    const nightShifts = SHIFTS.filter(sh => sh.type === 'night');
+    if (!nightShifts.length) return;
+    fillPhase = 'min';
+    const minTable = nightShifts.map(sh => dates.map(ds => {
+      const dow = parseDate(ds).getDay();
+      return shiftActiveOnDow(sh.id, dow) ? getCoverageFor(sh.id, coverage, dow, conf12For(ds)).min : 0;
+    }));
+    const unmetOn = di => {
+      let n = 0;
+      for (let si = 0; si < nightShifts.length; si++) {
+        if (minTable[si][di] > 0) n += Math.max(0, minTable[si][di] - filledCount(nightShifts[si].id, dates[di]));
+      }
+      return n;
+    };
+    const nightIds = new Set(nightShifts.map(sh => sh.id));
+    const elig = allResidents.filter(r => target[r.id] != null && !nightOnly[r.id]);
+    // scarcity: dates (still empty for the resident) on which at least one night shift is eligible.
+    const scarcity = {};
+    const shiftReach = {};
+    for (const sh of nightShifts) shiftReach[sh.id] = 0;
+    for (const r of elig) {
+      let n = 0;
+      for (const ds of dates) {
+        if (schedule[r.id][ds]) continue;
+        let any = false;
+        for (const id of eligCache[r.id][ds]) if (nightIds.has(id)) { any = true; shiftReach[id]++; }
+        if (any) n++;
+      }
+      scarcity[r.id] = n;
+    }
+    const nightEligible = elig.filter(r => scarcity[r.id] > 0);
+    let demand = 0;
+    for (let di = 0; di < dates.length; di++) demand += unmetOn(di);
+    const existing = {};
+    for (const r of nightEligible) existing[r.id] = nightCount[r.id];
+    const shares = nightShares(nightEligible.map(r => ({ id: r.id, weight: target[r.id] })), demand, existing, { nightCap: NIGHT_RULES.targetPerBlock, ...so });
+    const order = orderForNights(
+      nightEligible.map(r => ({ id: r.id, deficit: shares.get(r.id), scarcity: scarcity[r.id] })), rng);
+    const shiftOrder = nightShifts.map((sh, si) => ({ sh, si })).sort((a, b) => (shiftReach[a.sh.id] - shiftReach[b.sh.id]) || (a.si - b.si));
+
+    function pickNightShift(r, di, prevId) {
+      const ds = dates[di];
+      const cands = [];
+      for (const { sh, si } of shiftOrder) {
+        if (minTable[si][di] > 0 && filledCount(sh.id, ds) < minTable[si][di]) cands.push(sh);
+      }
+      if (prevId) { const k = cands.findIndex(sh => sh.id === prevId); if (k > 0) cands.unshift(cands.splice(k, 1)[0]); }
+      for (const sh of cands) {
+        streakCache = {};
+        if (firstBlockingReason(r, sh, ds) !== null) continue;
+        if (!narrowForSeniority([r], sh, ds).length) continue;
+        return sh;
+      }
+      return null;
+    }
+    function placeStint(r, len) {
+      const unmet = dates.map((_, di) => unmetOn(di));
+      for (const s of stintStartOrder(unmet, len)) {
+        const placed = []; // {ds, had, prev}
+        let prevId = null;
+        for (let k = 0; k < len; k++) {
+          const di = s + k, ds = dates[di];
+          const sh = pickNightShift(r, di, prevId);
+          if (!sh) break;
+          placed.push({ ds, had: Object.prototype.hasOwnProperty.call(schedule[r.id], ds), prev: schedule[r.id][ds] });
+          assignCell(r.id, sh.id, ds);
+          prevId = sh.id;
+        }
+        // Short of the planned length (a date's minimum already met, a rest rule, ...): grow the stint
+        // BACKWARD from its start instead of leaving the rest of the share for scattered singles.
+        for (let k = 1; placed.length < len && placed.length >= 1 && s - k >= 0; k++) {
+          const di = s - k, ds = dates[di];
+          const sh = pickNightShift(r, di, null);
+          if (!sh) break;
+          placed.push({ ds, had: Object.prototype.hasOwnProperty.call(schedule[r.id], ds), prev: schedule[r.id][ds] });
+          assignCell(r.id, sh.id, ds);
+        }
+        if (placed.length >= sopts.minLen) { report.filled += placed.length; return placed.length; }
+        for (let k = placed.length - 1; k >= 0; k--) {
+          unassignCell(r.id, placed[k].ds);
+          if (placed[k].had) schedule[r.id][placed[k].ds] = placed[k].prev;
+        }
+      }
+      return 0;
+    }
+    for (const rid of order) {
+      const r = residentById.get(rid);
+      for (const len of planStints(shares.get(rid), sopts)) placeStint(r, len);
+    }
+    fillPhase = null;
+  }
+
   // Three passes over the whole block: everything else at minimum coverage first, then Trauma
   // Day at minimum last ("filling in PGY-1 trauma day shifts should be the final step of the
   // schedule"), then every shift's optional headroom up to its maximum (two sweeps: PED-S deferred
@@ -7585,6 +7697,7 @@ export function generateSchedule({ allResidents, block, coverage = {}, eligOverr
   // run NO fill pass and no repair, so the diagnostics below describe exactly that schedule.
   // `seedUnfilled` supplies that engine's own unfilled slots (no fill pass ran to produce any).
   if (!truePrimaryOnlyMode && !diagnosticsOnly) {
+    if (nightStints) nightStintPass();
     for (const ds of dates) fillDayPass(ds, s => s.id !== 'TRAUMA-D', 'min');
     for (const ds of dates) fillDayPass(ds, s => s.id === 'TRAUMA-D', 'min');
     // Optional top-up in two sweeps: PED Night before PED Swing (chief 2026-10-31), see lib/optionalPriority.js.
@@ -8625,7 +8738,7 @@ export function countAsNeededExceptions(issues) {
 // excluding them would distort deficit/spread/night-shape ordering and could pick the wrong
 // winner (kept cells are identical across every attempt, so this never affects which attempt
 // wins, only the absolute magnitude).
-function scoreGenerationResult(res, args, rulePriority) {
+export function scoreGenerationResult(res, args, rulePriority) {
   const dates = getBlockDates(args.block.startDate, args.block.endDate);
   const issues = validateAll(
     args.allResidents, res.schedule, args.block, args.eligOverrides,
@@ -9697,8 +9810,8 @@ export async function runWhatIf(baseArgs, changes, { seed, attempts = 20, repeat
   const baseCopy = applyScenario(baseArgs, []);
   const scenarioArgs = applyScenario(baseArgs, changes);
 
-  const baseGenArgs = { ...baseCopy, block: { ...baseCopy.block, schedule: freshWorkingScheduleHonoringLocks(baseCopy.block) }, clearFirst: false };
-  const scenarioGenArgs = { ...scenarioArgs, block: { ...scenarioArgs.block, schedule: freshWorkingScheduleHonoringLocks(scenarioArgs.block) }, clearFirst: false };
+  const baseGenArgs = { ...baseCopy, block: { ...baseCopy.block, schedule: freshWorkingScheduleHonoringLocks(baseCopy.block) }, clearFirst: false, nightStints: NIGHT_STINTS_ENABLED };
+  const scenarioGenArgs = { ...scenarioArgs, block: { ...scenarioArgs.block, schedule: freshWorkingScheduleHonoringLocks(scenarioArgs.block) }, clearFirst: false, nightStints: NIGHT_STINTS_ENABLED };
 
   const seeds = [];
   for (let k = 0; k < repeats; k++) seeds.push((baseSeed + k * 0x9E3779B9) >>> 0);
@@ -9802,7 +9915,7 @@ export async function runOptimizationSweep(args, {
   // and always on (2026-09-26 policy), so there's no longer a legal "off" state to sweep.
   // Variants regenerate from a fresh working schedule (locked cells only), like runWhatIf does: passing the
   // full live schedule would make generateSchedule keep every non-empty cell, so each variant == baseline.
-  const sweepArgs = { ...args, block: { ...block, schedule: freshWorkingScheduleHonoringLocks(block) } };
+  const sweepArgs = { ...args, block: { ...block, schedule: freshWorkingScheduleHonoringLocks(block) }, nightStints: NIGHT_STINTS_ENABLED };
   const ruleVariants = buildRulePriorityVariants(referenceRulePriority).map((v, i) => ({
     id: `rule-${i}`, kind: 'rules', rulePriority: v.rulePriority,
     label: `Rule order: ${v.rulePriority.map(id => SOFT_RULES.find(r => r.id === id)?.label || id).join(' → ')}`,
@@ -19365,7 +19478,7 @@ function ScheduleGrid({ liveSetup, onNavigateFix, allResidents, block, updateBlo
 
     setGenStageLabel('Preparing…');
     await yieldToPaint();
-    const localRes = await generateScheduleBestWithWorkers({ ...baseArgs, block: genBlock, clearFirst }, BUILTIN_ENGINE_OPTS,
+    const localRes = await generateScheduleBestWithWorkers({ ...baseArgs, block: genBlock, clearFirst, nightStints: NIGHT_STINTS_ENABLED }, BUILTIN_ENGINE_OPTS,
       p => setGenProgress(p.phase === 'attempt'
         ? { phase: 'local', done: p.done, total: p.total }
         : p.phase === 'lns' ? { phase: 'local', polishing: true, done: 0, total: 0 } // 'Polishing best attempt…'
