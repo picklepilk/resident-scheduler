@@ -1,0 +1,8 @@
+{
+  "_notes": "noPresolve is the extreme variant: run it only if the measured presolve share (report.timing.lnsPresolveSeconds / (lnsPresolveSeconds + lnsSearchSeconds)) exceeds 0.3.",
+  "control": {},
+  "probing0": { "outerLns": { "subParams": { "cp_model_probing_level": 0 } } },
+  "presolveIter1": { "outerLns": { "subParams": { "max_presolve_iterations": 1 } } },
+  "probing0Iter1": { "outerLns": { "subParams": { "cp_model_probing_level": 0, "max_presolve_iterations": 1 } } },
+  "noPresolve": { "outerLns": { "subParams": { "cp_model_presolve": false } } }
+}
