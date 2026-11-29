@@ -41,6 +41,7 @@ import { computeQualityMetrics, computeQualityVector, betterQuality, nightRunsOf
 import { buildLastGenerated, sinceGenerateRows, revertRows } from './lib/sinceGenerate.js';
 import { diffSchedules, buildRulePriorityVariants, rankSweepCandidates, isBetterThanBaseline } from './lib/optimizerSweep.js';
 import { mulberry32 } from './lib/rng.js';
+import { runAttemptsInWorkers } from './lib/attemptPool.js';
 import RunLocationPanel from './RunLocationPanel.jsx';
 import { SOLVER_ENABLED, getCachedRunner, solveRemote, LOCAL_SOLVER_URL, checkLocalSolverHealth, markSolverJobsDurable, probeSolverJobsMode, normalizeSolverTarget, shouldPolishLocal } from './lib/solverClient.js';
 import { SOLVER_POOL_ENABLED, canPickSolverMachine, getSolverPool, isRemoteTarget, poolTargetName, pickSolverTarget, probePool, probeSolverHealth, selectBestOfMachines, bestOfCandidates } from './lib/solverPool.js';
@@ -9085,9 +9086,88 @@ function originalKeptCells(args) {
   return kept;
 }
 
+// ─── PARALLEL ATTEMPTS (G1, 2026-11-28) ───
+// Attempt SCORING spread over Web Workers (src/workers/attemptWorker.js, src/lib/attemptPool.js); everything after
+// the attempt loop (repair, night merge, LNS, hole repair) stays on this thread. Same seeds as the sequential loop
+// (seed_i = baseSeed + i*0x9E3779B9), winner order = betterQuality with ties to the lower index, so the result is
+// identical for the same baseSeed. Workers return scores only; the top repairCandidates seeds are re-run here.
+// scoreAttemptSlice: runs generateSchedule for each index in `indices` (always all of them, like the sequential
+// loop's first `attempts`); then, only when `deadline` is set, keeps drawing indices last+stride, last+2*stride, ...
+// until Date.now() >= deadline (timeBudgetMs mode). Returns [{idx, seed, score}] or null if an attempt returned null.
+export function scoreAttemptSlice(args, { baseSeed, indices, deadline = 0, stride = 1, onAttempt = null } = {}) {
+  const dates = getBlockDates(args.block.startDate, args.block.endDate);
+  if (!dates.length) return null;
+  const rulePriority = normalizeRulePriority(args.appSettings?.rulePriority);
+  const genCtx = buildStaticGenContext({
+    allResidents: args.allResidents, block: args.block, coverage: args.coverage || {},
+    eligOverrides: args.eligOverrides || {}, appSettings: args.appSettings || {},
+    dayRules: args.dayRules || {}, blocksHistory: args.blocksHistory || [], ayConf: args.ayConf || {}, dates,
+  });
+  const deferredArgs = { ...args, ctx: genCtx, deferUnderTargetDiagnostics: true };
+  const out = [];
+  const runOne = idx => {
+    const seed = ((baseSeed >>> 0) + idx * 0x9E3779B9) >>> 0;
+    const res = generateSchedule({ ...deferredArgs, rng: mulberry32(seed), repair: false });
+    if (!res) return false;
+    out.push({ idx, seed, score: scoreGenerationResult(res, args, rulePriority) });
+    if (onAttempt) onAttempt(out.length);
+    return true;
+  };
+  for (const idx of indices) if (!runOne(idx)) return null;
+  if (deadline && indices.length) {
+    for (let idx = indices[indices.length - 1] + stride; Date.now() < deadline; idx += stride) if (!runOne(idx)) return null;
+  }
+  return out;
+}
+
+// Re-runs the best `repairCandidates` merged seeds on this thread to get their schedules; null when any re-run
+// score differs from the worker's (caller then runs the plain sequential path).
+export function buildPrecomputedTop(args, { baseSeed, scores, repairCandidates = 3 }) {
+  const dates = getBlockDates(args.block.startDate, args.block.endDate);
+  if (!dates.length || !scores?.length) return null;
+  const rulePriority = normalizeRulePriority(args.appSettings?.rulePriority);
+  const genCtx = buildStaticGenContext({
+    allResidents: args.allResidents, block: args.block, coverage: args.coverage || {},
+    eligOverrides: args.eligOverrides || {}, appSettings: args.appSettings || {},
+    dayRules: args.dayRules || {}, blocksHistory: args.blocksHistory || [], ayConf: args.ayConf || {}, dates,
+  });
+  const top = [];
+  for (const e of scores.slice(0, Math.max(1, repairCandidates))) {
+    if (e.seed !== (((baseSeed >>> 0) + e.idx * 0x9E3779B9) >>> 0)) return null;
+    const res = generateSchedule({ ...args, ctx: genCtx, deferUnderTargetDiagnostics: true, rng: mulberry32(e.seed), repair: false });
+    if (!res) return null;
+    const score = scoreGenerationResult(res, args, rulePriority);
+    if (JSON.stringify(score) !== JSON.stringify(e.score)) return null;
+    top.push({ seed: e.seed, result: res, score, repaired: false });
+  }
+  return { top, attemptsRun: scores.length };
+}
+
+// Same contract as generateScheduleBestAsync; tries the worker pool for the attempt stage first and silently falls
+// back to the plain sequential run (workers unsupported, any failure, mismatch). `deps` is for tests.
+export async function generateScheduleBestWithWorkers(args, opts = {}, onProgress, deps = {}) {
+  const startedAt = Date.now();
+  const baseSeed = (opts.baseSeed ?? Math.floor(Math.random() * 0xFFFFFFFF)) >>> 0;
+  const attempts = opts.attempts ?? 20;
+  const timeBudgetMs = opts.timeBudgetMs || 0;
+  const run = deps.runAttemptsInWorkers || runAttemptsInWorkers;
+  let pre = null;
+  try {
+    const deadline = timeBudgetMs > 0 ? startedAt + timeBudgetMs * ((opts.lnsIters || 0) > 0 ? ATTEMPT_BUDGET_SHARE_WITH_LNS : ATTEMPT_BUDGET_SHARE) : 0;
+    const pool = await run({
+      args, baseSeed, attempts, deadline, better: betterQuality, workerFactory: deps.workerFactory, workers: deps.workers,
+      onProgress: p => { if (onProgress) onProgress({ phase: 'attempt', done: p.done, total: p.total }); },
+    });
+    if (pool) pre = buildPrecomputedTop(args, { baseSeed, scores: pool.scores, repairCandidates: opts.repairCandidates ?? 3 });
+  } catch { pre = null; }
+  if (!pre) return generateScheduleBestAsync(args, { ...opts, baseSeed }, onProgress);
+  const elapsed = Date.now() - startedAt;
+  return generateScheduleBestAsync(args, { ...opts, baseSeed, precomputedTop: pre, ...(timeBudgetMs > 0 ? { timeBudgetMs: Math.max(1, timeBudgetMs - elapsed) } : {}) }, onProgress);
+}
+
 // Step generator behind generateScheduleBest/Async. Yields progress objects
 // ({phase:'attempt',done,total} | {phase:'repair',done,total} | {phase:'finalize'}) and returns the result.
-function* generateScheduleBestSteps(args, { attempts = 20, baseSeed, repair = true, repairCandidates = 3, timeBudgetMs = 0, lnsIters = 0, lnsTimeMs = 0, alternates = 3, holeRepair = true } = {}) {
+function* generateScheduleBestSteps(args, { attempts = 20, baseSeed, repair = true, repairCandidates = 3, timeBudgetMs = 0, lnsIters = 0, lnsTimeMs = 0, alternates = 3, holeRepair = true, precomputedTop = null } = {}) {
   const startedAt = Date.now();
   const resolvedBaseSeed = (baseSeed ?? Math.floor(Math.random() * 0xFFFFFFFF)) >>> 0;
   const rulePriority = normalizeRulePriority(args.appSettings?.rulePriority);
@@ -9125,7 +9205,12 @@ function* generateScheduleBestSteps(args, { attempts = 20, baseSeed, repair = tr
   // Absent/0 = exactly `attempts` runs (all tests/baselines).
   const attemptDeadline = timeBudgetMs > 0 ? startedAt + timeBudgetMs * (lnsIters > 0 ? ATTEMPT_BUDGET_SHARE_WITH_LNS : ATTEMPT_BUDGET_SHARE) : 0;
   let attemptsRun = 0;
-  for (let i = 0; i < attempts || (attemptDeadline && Date.now() < attemptDeadline); i++) {
+  if (precomputedTop) {
+    // G1: attempts were scored in workers and the top seeds re-run by the caller (see buildPrecomputedTop).
+    top = precomputedTop.top.slice(0, Math.max(1, repairCandidates));
+    attemptsRun = precomputedTop.attemptsRun;
+    yield { phase: 'attempt', done: attemptsRun, total: attemptsRun };
+  } else for (let i = 0; i < attempts || (attemptDeadline && Date.now() < attemptDeadline); i++) {
     const seed = (resolvedBaseSeed + i * 0x9E3779B9) >>> 0;
     const res = generateSchedule({ ...deferredArgs, rng: mulberry32(seed), repair: false });
     if (!res) return null;
@@ -19280,7 +19365,7 @@ function ScheduleGrid({ liveSetup, onNavigateFix, allResidents, block, updateBlo
 
     setGenStageLabel('Preparing…');
     await yieldToPaint();
-    const localRes = await generateScheduleBestAsync({ ...baseArgs, block: genBlock, clearFirst }, BUILTIN_ENGINE_OPTS,
+    const localRes = await generateScheduleBestWithWorkers({ ...baseArgs, block: genBlock, clearFirst }, BUILTIN_ENGINE_OPTS,
       p => setGenProgress(p.phase === 'attempt'
         ? { phase: 'local', done: p.done, total: p.total }
         : p.phase === 'lns' ? { phase: 'local', polishing: true, done: 0, total: 0 } // 'Polishing best attempt…'

@@ -53,8 +53,9 @@
 #     dynamic per-render inline styles).
 #   - PDF export (jsPDF, src/ResidentScheduler.jsx pdfSave()), CSV/.ics export, and the raw-text
 #     log-entry export all build `blob:` URLs via `new Blob()` + `URL.createObjectURL()` — hence
-#     img-src/worker-src blob:. No `new Worker(...)` anywhere in src/ (grep confirmed), so
-#     worker-src is just 'self' plus blob: for forward-compat with jsPDF/xlsx internals.
+#     img-src/worker-src blob:. The generator's attempt worker (src/workers/attemptWorker.js, G1) is a
+#     same-origin module chunk (`new Worker(new URL(...))`), covered by worker-src 'self'; blob: stays
+#     for jsPDF/xlsx internals.
 #   - Fonts (Barlow, Barlow Condensed, JetBrains Mono) are bundled by Vite into dist/assets/*.woff2
 #     — no Google Fonts or other font CDN at runtime, so font-src needs nothing but 'self'.
 #   - Cloud sync (hand-rolled sbFetch) and Auth (@supabase/supabase-js in src/supabaseClient.js)
