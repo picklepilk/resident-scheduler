@@ -4,6 +4,11 @@ import './index.css';
 import { submitFeedback, SUPABASE_ENABLED } from './ResidentScheduler';
 import ResidentRequestsApp from './residentRequests/ResidentRequestsApp';
 import AppGate from './AppGate';
+import { setDefaultWorkerFactory } from './lib/attemptPool';
+
+// G1: Generate attempts in Web Workers. Registered here (not in attemptPool) so the worker bundle, which
+// imports the scheduler, never references itself.
+setDefaultWorkerFactory(() => new Worker(new URL('./workers/attemptWorker.js', import.meta.url), { type: 'module' }));
 
 // ─── ERROR BOUNDARY ─────────────────────────────────────────────────────────
 // Without this, any render-time throw (e.g. opening a block with an edge-case date/rule
