@@ -91,6 +91,6 @@ def test_timing_probe_end_to_end():
 
 def test_timing_probe_zero_leaves_keys_absent():
     res = solve(parse_payload(_big_raw(timingProbe=0)))
-    t = res.report["timing"]
+    t = res.report.get("timing") or {}  # a loaded machine can end in the relaxed pass, which carries no timing
     for k in ("lnsPresolveSeconds", "lnsSearchSeconds", "lnsProbedSteps"):
         assert k not in t
