@@ -5494,7 +5494,7 @@ function buildStaticGenContext({ allResidents, block, coverage, eligOverrides, a
 // precomputed buildStaticGenContext(...) result — see that function's own header — that
 // generateScheduleBest supplies to share the expensive rng-independent setup (eligCache above
 // all) across its whole best-of-N + repair run; omit it (the default) for a one-off call.
-export function generateSchedule({ allResidents, block, coverage = {}, eligOverrides = {}, appSettings = {}, dayRules = {}, clearFirst = false, blocksHistory = [], ayConf = {}, rng = Math.random, repair = false, ctx = null, deferUnderTargetDiagnostics = false, keptCellsOverride = null, diagnosticsOnly = false, seedUnfilled = null }) {
+export function generateSchedule({ allResidents, block, coverage = {}, eligOverrides = {}, appSettings = {}, dayRules = {}, clearFirst = false, blocksHistory = [], ayConf = {}, rng = Math.random, repair = false, ctx = null, deferUnderTargetDiagnostics = false, keptCellsOverride = null, diagnosticsOnly = false, seedUnfilled = null, nightStints = false }) {
   ayConf = withCustomSeniorWellness(ayConf, allResidents, appSettings);
   // repair: 'truePrimaryOnly' (R5, 2026-09-27 chief decision) is a fourth mode besides
   // true/false/undefined — see the fill-pass call site and the `preferTruePrimaryPass` definition

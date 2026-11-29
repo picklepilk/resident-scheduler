@@ -76,6 +76,12 @@ class OuterLnsConfig:
     sub_stall_off_below: float = 0.45  # win rate over the last SUB_STALL_WINDOW steps below this: rule off
     sub_stall_on_at: float = 0.60  # win rate at/above this while off: rule back on (>= off_below)
     sub_stall_window: int = SUB_STALL_WINDOW  # steps looked back by the adaptive rule (6..60)
+    # Round 3 (2026-11-28), parsed in Wave 0; see docs/PAYLOAD_SCHEMA.md "Round 3". All behaviour-neutral by default.
+    curve: bool = True  # report.outerLns.curve rows (observation only)
+    timing_probe: int = 0  # > 0: every Nth sub-solve logs to the response so presolve / search time can be split
+    sub_params: tuple = ()  # ((name, value), ...) CP-SAT parameters applied to SUB-solves only (config.satParams reaches all solves)
+    reduced_model: bool = False  # reserved; parsed, ignored, reported {applied: false}
+    crossover: tuple = ()  # reserved for the `crossover` neighbourhood: other solutions to cross the incumbent with
 
 
 def parse_outer_lns(raw) -> OuterLnsConfig:
@@ -131,6 +137,10 @@ def parse_outer_lns(raw) -> OuterLnsConfig:
         sub_stall_off_below=off_below,
         sub_stall_on_at=on_at,
         sub_stall_window=window,
+        curve=raw.get("curve") is not False,
+        timing_probe=_int("timingProbe", 0, 0, 1000),
+        sub_params=tuple(sorted(raw["subParams"].items())) if isinstance(raw.get("subParams"), dict) and all(isinstance(k, str) for k in raw["subParams"]) else (),
+        reduced_model=raw.get("reducedModel") is True,
         skip=tuple(n for n in NEIGHBORHOODS + OPTIONAL_NEIGHBORHOODS if isinstance(raw.get("skip"), (list, tuple)) and n in raw["skip"]),
     )
 

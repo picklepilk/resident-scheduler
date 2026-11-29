@@ -1817,3 +1817,17 @@ the solver's strict hint check and switched off the warm start. Now:
 
 `config.scope` ("scoped polish"; absent, malformed or empty = whole block):
 - `{dates: ["YYYY-MM-DD", "YYYY-MM-DD"], residentIds: ["id", ...], keepCells: [["residentId", "YYYY-MM-DD"], ...]}`, any combination. A cell is IN scope when (`dates` absent or from <= date <= to, inclusive) AND (`residentIds` absent/empty or the resident is listed) AND its (resident, date) is not in `keepCells` (cap 5000 entries). Every x variable outside the scope is fixed to the hint's value (0 when the hint has no entry for it; for a `keepCells` resident-day every shift that day is fixed). Requires `hint`, and the hint must be feasible under the hard rules; otherwise the scope is ignored (`ignored: "no hint"` / `"hint infeasible"`). `lockedCells` and the hint floor apply as usual. `report.scope = {applied, dates, residentIds, keepCells (count), freeCells, fixedCells, ignored?}`. `keepCells` alone = whole block free except those resident-days (used by the app to re-polish around hand edits made during a run).
+
+## Round 3 (2026-11-28; every new option OFF or observation-only by default; bench before any becomes a default)
+
+Contracts fixed in Wave 0; each item below is filled in by the change that implements it.
+
+`config.outerLns`:
+- `curve: true` (literal `false` disables). `report.outerLns.curve`: rows `[t, errors, blocking, rank, rest, quality]` (seconds since solve start, then the five tier values), one per accepted LNS step and one at each staged-stage end, cap 2000. Observation only.
+- `timingProbe: 0` (int 0..1000; 0 = off). Every Nth sub-solve logs search progress to the response (never stdout) so presolve and search time can be split. `report.timing.lnsPresolveSeconds` / `lnsSearchSeconds`.
+- `subParams: {}`. CP-SAT parameters applied to outer-LNS SUB-solves only, same validation as `config.satParams` (which reaches every solve, sub-solves included).
+- `reducedModel: false`. Reserved: parsed, ignored, reported as `report.outerLns.reducedModel = {applied: false, reason: "not implemented"}` when requested.
+- `crossover: {solutions: [<hint-shaped list>, ...]}` (cap 3, lenient parse). Enables the `crossover` neighbourhood: frees cells where the incumbent and another solution differ.
+- `neighborhoods` gains the optional names `coverageMiss` and `crossover` (never default).
+
+Generator (app side): `generateSchedule({..., nightStints: false})` reserved for the night-stints-first pass.
