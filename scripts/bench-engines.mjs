@@ -176,7 +176,7 @@ async function main() {
         const extra = { seed: config.randomSeed ?? 42, stall: (json.report?.stall || []).length, deadlineHit: json.report?.deadline?.hit, cliques: json.report?.impliedCliques, shortlistIndex: engineComparison.shortlistIndex ?? null, lns: json.report?.outerLns ? `${json.report.outerLns.accepted}/${json.report.outerLns.iterations}` : null };
         rows.push({ engine: v.name, budget, wall, status: json.status, cmp: engineComparison.solver, winner, extra });
         console.log(JSON.stringify({ variant: v.name, budget, wall: Math.round(wall), status: json.status, cmp: engineComparison.solver, winner, ...extra }));
-        dump(`${v.name}-${budget}-${extra.seed}`, solverRes.schedule, { tiers: json.tiers });
+        dump(`${v.name}-${budget}-${extra.seed}`, solverRes.schedule, { tiers: json.tiers, curve: json.report?.outerLns?.curve ?? null, timing: json.report?.timing ?? null });
       } catch (e) {
         rows.push({ engine: v.name, budget, wall: (Date.now() - t1) / 1000, status: `ERR ${String(e.message).slice(0, 60)}`, cmp: null, winner: '-' });
       }

@@ -20,3 +20,25 @@ def test_sat_params_reach_configured_solver():
     s = cp_model.CpSolver()
     apply_params(s.parameters, validate_params({"num_violation_ls": 3, "exploit_best_solution": True}))
     assert s.parameters.num_violation_ls == 3 and s.parameters.exploit_best_solution
+
+
+def _variant_param_cases():
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "scripts" / "bench-variants"
+    cases = []
+    for name in ("sub-params-r3.json", "satparams-r3.json"):
+        data = json.loads((root / name).read_text(encoding="utf-8"))
+        for variant, frag in data.items():
+            if variant.startswith("_"):
+                continue
+            params = (frag.get("outerLns") or {}).get("subParams") or frag.get("satParams") or {}
+            for key, value in params.items():
+                cases.append(pytest.param({key: value}, id=f"{name}:{variant}:{key}"))
+    return cases
+
+
+@pytest.mark.parametrize("params", _variant_param_cases())
+def test_bench_variant_params_are_accepted(params):
+    assert validate_params(params) == params

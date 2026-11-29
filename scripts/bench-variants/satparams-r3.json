@@ -1,0 +1,8 @@
+{
+  "_notes": "lsOnly is a sanity check expected to LOSE (local search alone cannot prove anything or find first solutions as well); keep it only to confirm the scorer sees a loss.",
+  "control": {},
+  "violationLs4": { "satParams": { "num_violation_ls": 4 } },
+  "exploitBest": { "satParams": { "exploit_best_solution": true } },
+  "fjLin0": { "satParams": { "feasibility_jump_linearization_level": 0 } },
+  "lsOnly": { "satParams": { "use_ls_only": true } }
+}
