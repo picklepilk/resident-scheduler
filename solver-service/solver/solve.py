@@ -126,7 +126,7 @@ from solver.build import BuildResult, build_model
 from solver.io.payload import Config, Payload
 from solver.model.elastic import build_elastic_model
 from solver.io.sat_params import apply_params, params_for_run
-from solver.lns_outer import run_outer_lns
+from solver.lns_outer import append_curve, run_outer_lns
 from solver.scope import apply_scope
 from solver.model.hint_pin import apply_hint_pins, evaluate_hint, pinned_components_for, repair_hint_grid
 from solver.model.objective import (
@@ -507,7 +507,7 @@ _TIEBREAK_MULTIPLIER = 1_000_000
 
 
 def _solve_staged(payload: Payload, build_result: BuildResult, hint_eval=None, progress=None, handlers=(), deadline=None, stall_log=None, stage_log=None,
-                  stop_event=None, timing_stages=None):
+                  stop_event=None, timing_stages=None, curve=None, curve_t0=None):
     """Runs the (up to 5-stage) lexicographic ladder described at `_STAGE_NAMES`'s
     own module-level comment, on the SAME model/store build_model() already
     produced (no rebuild between stages -- only the objective and an
@@ -760,6 +760,9 @@ def _solve_staged(payload: Payload, build_result: BuildResult, hint_eval=None, p
                 "budgetSeconds": round(budget, 2),
                 "stalled": bool(stalled),
             })
+        if curve is not None:
+            # report.outerLns.curve: one row at the end of each solved stage (the solution holds every tier).
+            append_curve(curve, [round(time.time() - (curve_t0 or t0), 3), *(round(solver.value(objective.stage_exprs[n])) for n in _STAGE_NAMES)])
         if stalled and stall_log is not None:
             stall_log.append({
                 "stage": name,
@@ -891,16 +894,21 @@ def _deadline_report(deadline: Deadline) -> dict:
     return {"seconds": round(deadline.at - deadline.start, 2), "hit": over > 0, "overrunSeconds": round(over, 2)}
 
 
-def _timing_report(build_seconds: float, hint_eval_seconds: float, stages: list, lns_seconds: float) -> dict:
+def _timing_report(build_seconds: float, hint_eval_seconds: float, stages: list, lns_seconds: float, lns_probe: dict = None) -> dict:
     """`report.timing`: setup vs search wall time. `presolveSeconds` is null (not measured: CP-SAT only
     exposes presolve time through its search log, which this service keeps off)."""
-    return {
+    out = {
         "buildSeconds": round(build_seconds, 3),
         "hintEvalSeconds": round(hint_eval_seconds, 3),
         "presolveSeconds": None,
         "stages": stages,
         "lnsSeconds": round(lns_seconds, 3),
     }
+    if lns_probe:  # outerLns.timingProbe > 0 and outer LNS ran: presolve / search split over the probed sub-solves
+        out["lnsPresolveSeconds"] = lns_probe.get("presolveSeconds")
+        out["lnsSearchSeconds"] = lns_probe.get("searchSeconds")
+        out["lnsProbedSteps"] = lns_probe.get("probedSteps")
+    return out
 
 
 def _no_repair_report() -> dict:
@@ -985,6 +993,7 @@ def _solve_pass1(payload: Payload, progress=None, cancel_event=None, deadline: D
             scope_report = {"applied": False, "ignored": "weighted objective mode"}
     timing_stages: list = []
     lns_seconds = 0.0
+    curve_rows = [] if (payload.config.objective_mode == "staged" and payload.config.outer_lns.enabled and payload.config.outer_lns.curve) else None
 
     # R9: staged is the new default (payload.py's Config.objective_mode) --
     # `"weighted"` keeps the pre-R9 single-shot solve on `objective.total_expr`
@@ -1008,7 +1017,7 @@ def _solve_pass1(payload: Payload, progress=None, cancel_event=None, deadline: D
                 ),
             )
         handlers = _pass1_handlers(payload, build_result)
-        status_name, solver, solve_time_ms = _solve_staged(staged_payload, build_result, hint_eval, progress, handlers, deadline, stall_log, stage_log, stop_event, timing_stages)
+        status_name, solver, solve_time_ms = _solve_staged(staged_payload, build_result, hint_eval, progress, handlers, deadline, stall_log, stage_log, stop_event, timing_stages, curve_rows, t_pass1)
         if outer.enabled and status_name in SOLVABLE_STATUSES and not (stop_event is not None and stop_event.is_set()):
             if progress is not None:
                 progress.begin_stage(len(_STAGE_NAMES) + 1, "outerLns")
@@ -1026,6 +1035,8 @@ def _solve_pass1(payload: Payload, progress=None, cancel_event=None, deadline: D
                 sub_workers=outer.sub_workers,
                 parallel=outer.parallel,
                 neighborhoods=outer.neighborhoods,
+                curve_rows=curve_rows,
+                clock_start=t_pass1,
                 # OPTIMAL for the QUALITY stage specifically: that stage minimizes the bare quality expr, so its
                 # objective equals the quality tier's value (an earlier stage's tiebreak composite would not).
                 proven_optimal=(status_name == "OPTIMAL"
@@ -1033,6 +1044,10 @@ def _solve_pass1(payload: Payload, progress=None, cancel_event=None, deadline: D
             )
             solve_time_ms += int((time.time() - t_lns) * 1000)
             lns_seconds = time.time() - t_lns
+            if curve_rows is not None:
+                outer_report["curve"] = curve_rows  # [t, errors, blocking, rank, rest, quality], capped (lns_outer.CURVE_CAP)
+            if outer.reduced_model:
+                outer_report["reducedModel"] = {"applied": False, "reason": "not implemented"}
     else:
         solver = _configure_solver(payload)
         solver.parameters.max_time_in_seconds = deadline.cap(payload.config.max_time_seconds)
@@ -1073,7 +1088,8 @@ def _solve_pass1(payload: Payload, progress=None, cancel_event=None, deadline: D
     report = _build_report(payload, solver, objective, hint_diag)
     if payload.config.objective_mode == "staged" and hint_eval is not None and hint_eval.feasible:
         report["hintKept"] = hint_kept
-    report["timing"] = _timing_report(build_seconds, hint_eval_seconds, timing_stages, lns_seconds)
+    report["timing"] = _timing_report(build_seconds, hint_eval_seconds, timing_stages, lns_seconds,
+                                      None if outer_report is None else outer_report.get("timingProbe"))
     if scope_report is not None:
         report["scope"] = scope_report
     if payload.config.hint_repair.enabled:

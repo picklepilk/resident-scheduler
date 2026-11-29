@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import collections
 import random
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -36,6 +37,7 @@ from dataclasses import dataclass
 from ortools.sat.python import cp_model
 
 from solver.callbacks import MultiCallback
+from solver.io.sat_params import apply_params, validate_params
 from solver.stall import StallStop
 
 NEIGHBORHOODS = ("window", "residents", "shiftWindow", "worstTerms")
@@ -51,6 +53,30 @@ DEFAULT_FRACTION = 0.5
 MAX_STEP_RECORDS = 600  # report["outerLns"]["steps"] cap (a 2 h run at ~3 s per step would otherwise be ~2400 rows)
 DEFAULT_SUB_SOLVE_SECONDS = 5.0
 LNS_TIER_SCALE = 1_000_000  # tiers="all" objective: primary * scale + later tiers (see run_outer_lns)
+
+
+CURVE_CAP = 2000  # report["outerLns"]["curve"] row cap (first rows kept)
+_RE_PRESOLVE_AT = re.compile(r"^Starting presolve at ([0-9.]+)s", re.M)  # CP-SAT 9.15 solve log
+_RE_SEARCH_AT = re.compile(r"^Starting search at ([0-9.]+)s", re.M)
+
+
+def append_curve(rows: list, row: list) -> None:
+    """Append one curve row unless the cap is reached (the first CURVE_CAP rows are kept)."""
+    if len(rows) < CURVE_CAP:
+        rows.append(row)
+
+
+def parse_presolve_seconds(log: str, wall_seconds: float):
+    """Seconds a solve spent before search began, from its CP-SAT solve log ("Starting presolve at Xs" ...
+    "Starting search at Ys with N workers."): Y - X. A solve that ended inside presolve has no search line: wall - X.
+    None when the presolve line is missing."""
+    m = _RE_PRESOLVE_AT.search(log or "")
+    if not m:
+        return None
+    start = float(m.group(1))
+    m2 = _RE_SEARCH_AT.search(log)
+    end = float(m2.group(1)) if m2 else float(wall_seconds)
+    return max(0.0, end - start)
 
 
 SUB_STALL_WINDOW = 12  # default steps in the adaptive stall rule's rolling win-rate window
@@ -139,7 +165,8 @@ def parse_outer_lns(raw) -> OuterLnsConfig:
         sub_stall_window=window,
         curve=raw.get("curve") is not False,
         timing_probe=_int("timingProbe", 0, 0, 1000),
-        sub_params=tuple(sorted(raw["subParams"].items())) if isinstance(raw.get("subParams"), dict) and all(isinstance(k, str) for k in raw["subParams"]) else (),
+        # Same validation (and failure mode: ValueError -> request rejected) as config.satParams.
+        sub_params=tuple(sorted(validate_params(raw["subParams"]).items())) if isinstance(raw.get("subParams"), dict) else (),
         reduced_model=raw.get("reducedModel") is True,
         skip=tuple(n for n in NEIGHBORHOODS + OPTIONAL_NEIGHBORHOODS if isinstance(raw.get("skip"), (list, tuple)) and n in raw["skip"]),
     )
@@ -523,6 +550,10 @@ def run_outer_lns(
     sub_stall_off_below=None,
     sub_stall_on_at=None,
     sub_stall_window=None,
+    curve_rows=None,
+    clock_start=None,
+    timing_probe=None,
+    sub_params=None,
 ):
     """Improve `solver`'s incumbent until `deadline` (a `time.time()` value). Returns `(solver, report)`:
     `solver` is the CpSolver holding the best solution (the input one if nothing was accepted) and `report`
@@ -578,6 +609,16 @@ def run_outer_lns(
     if skip is None:
         skip = tuple(getattr(cfg_outer, "skip", ()) or ())
     # Round 2 options (None = read config.outerLns; all default off).
+    if timing_probe is None:
+        timing_probe = int(getattr(cfg_outer, "timing_probe", 0) or 0)
+    if sub_params is None:
+        sub_params = dict(getattr(cfg_outer, "sub_params", ()) or ())
+    timing_probe = max(0, int(timing_probe))
+    if clock_start is None:
+        clock_start = t_start
+    probe_acc = {"steps": 0, "presolve": 0.0, "search": 0.0}
+    n_sub = 0  # sub-solves started so far (timingProbe samples every Nth, starting with the first)
+    clone_ms = 0.0
     if sub_stall_seconds is None:
         sub_stall_seconds = float(getattr(cfg_outer, "sub_stall_seconds", 0.0) or 0.0)
     if chooser is None:
@@ -648,7 +689,9 @@ def run_outer_lns(
                 continue
             model.add(objective.stage_exprs[n] <= incumbent_tiers[n])
         model.minimize(quality_expr)
+    t_cl = time.time()
     subs = [model.clone() for _ in range(parallel)]
+    clone_ms = (time.time() - t_cl) * 1000.0
     ver = None  # lazily cloned verification model (parallel merges only)
 
     incumbent_solver = solver
@@ -674,8 +717,14 @@ def run_outer_lns(
         hint.vars.extend(range(len(solution)))
         hint.values.extend(solution)
 
-    def _make_solver(time_limit: float, run_seed: int):
+    def _make_solver(time_limit: float, run_seed: int, probe: bool = False):
         slv = configure_solver()
+        if sub_params:
+            apply_params(slv.parameters, sub_params)  # after the shared params: subParams wins; sub-solves only
+        if probe:
+            slv.parameters.log_search_progress = True
+            slv.parameters.log_to_response = True
+            slv.parameters.log_to_stdout = False
         slv.parameters.max_time_in_seconds = time_limit
         slv.parameters.random_seed = run_seed
         main_w = max(1, int(slv.parameters.num_workers) or 1)
@@ -701,37 +750,47 @@ def run_outer_lns(
         """Seconds (from sub-solve start) of the last solution strictly better than the step's incumbent."""
 
         def __init__(self, baseline, t0):
-            self.base, self.t0, self.last_gain = baseline, t0, None
+            self.base, self.t0, self.last_gain, self.first = baseline, t0, None, None
 
         def on_solution(self, cb) -> None:
+            if self.first is None:
+                self.first = time.time() - self.t0
             obj = cb.objective_value
             if self.base is None:
                 self.base = obj  # no evaluable incumbent value: the first solution (the hint) is the baseline
             elif obj < self.base - 1e-6:
                 self.last_gain = time.time() - self.t0
 
-    def _run_one(slv, sub, out: list, idx: int, rule: bool = True) -> None:
+    def _run_one(slv, sub, out: list, idx: int, rule: bool = True, probe: bool = False) -> None:
         t0 = time.time()
         last_gain = None
+        first_sol = None
         stalled = False
         try:
+            watch = _GainWatch(_step_baseline(sub), t0)  # per-call state: safe in parallel threads
             if sub_stall_seconds > 0 and rule:
-                watch = _GainWatch(_step_baseline(sub), t0)  # per-call state: safe in parallel threads
                 with StallStop(slv, sub_stall_seconds) as stall:
                     status_name = slv.status_name(slv.solve(sub, MultiCallback([watch, stall])))
-                last_gain = watch.last_gain
                 stalled = bool(stall.fired) and status_name != "OPTIMAL"
-            elif sub_stall_seconds > 0:  # adaptive, rule off for this step: no stall callback, lastGain still recorded
-                watch = _GainWatch(_step_baseline(sub), t0)
+            elif sub_stall_seconds > 0 or probe:  # stall rule off for this step (or a probed step): lastGain / firstSolS recorded
                 status_name = slv.status_name(slv.solve(sub, MultiCallback([watch])))
-                last_gain = watch.last_gain
-            else:
+            else:  # default: no solution callback at all (search untouched), firstSolS stays null
                 status_name = slv.status_name(slv.solve(sub))
+            last_gain, first_sol = (watch.last_gain if sub_stall_seconds > 0 else None), watch.first
         except Exception:  # noqa: BLE001 -- one failed sub-solve must not kill the whole polish
             status_name = "ERROR"
+        wall = time.time() - t0
+        extra: dict = {}
+        try:
+            extra = {"wallS": slv.wall_time, "userS": slv.user_time,
+                     "detTime": slv.response_proto.deterministic_time, "firstSolS": first_sol}
+            if probe:
+                extra["presolveS"] = parse_presolve_seconds(slv.response_proto.solve_log, slv.wall_time)
+        except Exception:  # noqa: BLE001
+            extra = {"firstSolS": first_sol, **({"presolveS": None} if probe else {})}
         # (status, wall seconds, seconds from sub-solve start to its last strictly better solution or None,
-        #  stopped by the sub-solve stall rule). The last two are filled when `sub_stall_seconds` > 0.
-        out[idx] = (status_name, time.time() - t0, last_gain, stalled)
+        #  stopped by the sub-solve stall rule, extra CP-SAT timing fields).
+        out[idx] = (status_name, wall, last_gain, stalled, extra)
 
     def _verify_merge(merged: list):
         """Solve a clone with every x fixed to `merged`: returns a CpSolver holding the full re-evaluated
@@ -820,19 +879,28 @@ def run_outer_lns(
         if progress is not None:
             progress.set_best(float(incumbent_tiers[quality_name]))
         runs = []
+        setup_ms: list = []  # per batch entry: (domainsMs, hintMs, makeSolverMs)
+        probes: list = []
         t_a = time.time()
         for j, (name, free, it) in enumerate(batch):
+            t_b = time.time()
             _set_domains(subs[j], free)
+            t_c = time.time()
             _set_hint(subs[j])
-            runs.append(_make_solver(max(0.2, min(sub_solve_seconds, remaining)), seed + it))
+            t_d = time.time()
+            probe_j = timing_probe > 0 and n_sub % timing_probe == 0
+            n_sub += 1
+            probes.append(probe_j)
+            runs.append(_make_solver(max(0.2, min(sub_solve_seconds, remaining)), seed + it, probe_j))
+            setup_ms.append(((t_c - t_b) * 1000.0, (t_d - t_c) * 1000.0, (time.time() - t_d) * 1000.0))
         t_fix += time.time() - t_a
         t_a = time.time()
         out: list = [None] * len(batch)
         rule_now = gate.on if gate is not None else True  # fixed for the whole batch
         if len(batch) == 1:
-            _run_one(runs[0], subs[0], out, 0, rule_now)
+            _run_one(runs[0], subs[0], out, 0, rule_now, probes[0])
         else:
-            threads = [threading.Thread(target=_run_one, args=(runs[j], subs[j], out, j, rule_now), daemon=True) for j in range(len(batch))]
+            threads = [threading.Thread(target=_run_one, args=(runs[j], subs[j], out, j, rule_now, probes[j]), daemon=True) for j in range(len(batch))]
             for t in threads:
                 t.start()
             for t in threads:
@@ -842,12 +910,24 @@ def run_outer_lns(
         improving = []  # (new_ord, new_tiers, slv, j)
         step_refs: dict = {}  # j -> this batch's step record
         for j, (name, free, it) in enumerate(batch):
-            status_name, secs, last_gain_s, stalled = out[j]
+            status_name, secs, last_gain_s, stalled, extra = out[j]
             slv = runs[j]
             stats[name]["seconds"] += secs
             step = {"n": name, "size": len(free), "scale": round(hood.scale[name], 3), "s": round(secs, 2),
                     "lastGain": None if last_gain_s is None else round(last_gain_s, 2), "status": status_name,
-                    "stalled": bool(stalled), "gain": 0}
+                    "stalled": bool(stalled), "gain": 0,
+                    "domainsMs": round(setup_ms[j][0], 2), "hintMs": round(setup_ms[j][1], 2),
+                    "makeSolverMs": round(setup_ms[j][2], 2)}
+            for k_ in ("wallS", "userS", "detTime", "firstSolS"):
+                v_ = extra.get(k_)
+                step[k_] = None if v_ is None else round(v_, 4)
+            if probes[j]:
+                pv = extra.get("presolveS")
+                step["presolveS"] = None if pv is None else round(pv, 4)
+                if pv is not None:
+                    probe_acc["steps"] += 1
+                    probe_acc["presolve"] += pv
+                    probe_acc["search"] += max(0.0, (extra.get("wallS") or secs) - pv)
             if gate is not None:
                 step["rule"] = rule_now
             step_refs[j] = step
@@ -913,6 +993,8 @@ def run_outer_lns(
         solution = list(accepted_slv.response_proto.solution)
         incumbent_tiers = accepted_tiers
         last_ord = tuple(incumbent_tiers[n] for n in stage_names)
+        if curve_rows is not None:
+            append_curve(curve_rows, [round(time.time() - clock_start, 3), *(incumbent_tiers[n] for n in stage_names)])
         if progress is not None:
             progress.offer(accepted_slv.value, float(accepted_tiers[quality_name]))  # live feed; no-op unless opted in
 
@@ -929,6 +1011,12 @@ def run_outer_lns(
     report["endObjective"] = incumbent_tiers[quality_name]
     report["scales"] = {n: round(hood.scale[n], 3) for n in stats}  # final per-neighborhood size multipliers
     report["steps"] = steps  # [{n, size, scale, s, lastGain, status, stalled, gain}], first MAX_STEP_RECORDS sub-solves
+    report["cloneMs"] = round(clone_ms, 2)  # sum over the `parallel` sub-model clones (one-time; the verify clone is not counted)
+    if timing_probe > 0:
+        report["timingProbe"] = {"every": timing_probe, "probedSteps": probe_acc["steps"],
+                                 "presolveSeconds": round(probe_acc["presolve"], 4), "searchSeconds": round(probe_acc["search"], 4)}
+    if sub_params:
+        report["subParams"] = dict(sub_params)
     if sub_stall_seconds > 0:
         report["subStallSeconds"] = sub_stall_seconds
     if gate is not None:
