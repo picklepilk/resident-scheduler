@@ -19,7 +19,8 @@ import { BASELINE_LNS_ITERS } from './baselineSuite.js';
 import chiefFixture from './__fixtures__/chiefBenchmark.json';
 
 const MEASURE = process.env.NIGHT_STINTS_MEASURE === '1';
-const SEEDS = [42, 7, 1234];
+const SEEDS = (process.env.NIGHT_STINTS_SEEDS || '42,7,1234').split(',').map(Number);
+const ARMS = (process.env.NIGHT_STINTS_ARMS || 'A,B,C').split(',');
 const VARIANTS = (process.env.NIGHT_STINTS_VARIANTS || 'standard,understaffed,vacationHeavy,conferenceBlock,feasible,realScale').split(',');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
@@ -66,12 +67,15 @@ describe.skipIf(!MEASURE)('night stints measurement (not a pass/fail gate)', () 
         const fixture = variant === 'realScale' ? makeRealScaleFixture() : makeFixture(variant);
         const optsFor = attempts => ({ attempts, baseSeed, lnsIters: BASELINE_LNS_ITERS });
         const resA = await generateScheduleBestAsync({ ...fixture }, optsFor(20)); await tick();
-        const resB = await generateScheduleBestAsync({ ...fixture, nightStints: 'mix' }, optsFor(20)); await tick();
-        const resC = await generateScheduleBestAsync({ ...fixture, nightStints: 'mix' }, optsFor(40)); await tick();
+        const resB = ARMS.includes('B') ? await generateScheduleBestAsync({ ...fixture, nightStints: 'mix' }, optsFor(20)) : null; await tick();
+        const resC = ARMS.includes('C') ? await generateScheduleBestAsync({ ...fixture, nightStints: 'mix' }, optsFor(40)) : null; await tick();
         const sA = stats(fixture, resA);
         lines.push(`seed ${baseSeed}`, '  ' + row('A off/20', sA));
         for (const [name, res] of [['B', resB], ['C', resC]]) {
+          if (!res) continue;
           const sx = stats(fixture, res);
+          const slim = o => ({ err: o.errors, blk: o.blocking, unf: o.unfilled, und: o.underTarget, iso: o.isolated, shape: o.nightShape });
+          lines.push('PAIR ' + JSON.stringify({ variant, seed: baseSeed, arm: name, on: !!res.report.replay.nightStints, bq: betterQuality(sx.score, sA.score), qb: betterQuality(sA.score, sx.score), A: slim(sA), X: slim(sx) }));
           lines.push('  ' + row(`${name} mix/${name === 'B' ? 20 : 40}`, sx) + `  won:${res.report.replay.nightStints ? 'ON' : 'off'}`);
           const g = agg[name];
           const onB = betterQuality(sx.score, sA.score), offB = betterQuality(sA.score, sx.score);
