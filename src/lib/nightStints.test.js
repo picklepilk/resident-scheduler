@@ -1,7 +1,7 @@
 // Round 3 G2 "night stints first": helper unit tests + generateSchedule integration (flag off = old path).
 import { describe, it, expect } from 'vitest';
-import { generateSchedule, validateAll, NIGHT_RULES, NIGHT_STINTS_ENABLED } from '../ResidentScheduler.jsx';
-import { nightShares, orderForNights, planStints, stintStartOrder } from './nightStints.js';
+import { generateSchedule, generateScheduleBest, validateAll, NIGHT_RULES, NIGHT_STINTS_ENABLED } from '../ResidentScheduler.jsx';
+import { nightStintsModeFor, nightShares, orderForNights, planStints, stintStartOrder } from './nightStints.js';
 import { nightRunsOf } from './scheduleQuality.js';
 import { getBlockDates } from './dates.js';
 import { isNightShiftId } from './shifts.js';
@@ -114,5 +114,37 @@ describe('generateSchedule nightStints', () => {
     for (const [rid, cells] of Object.entries(kept)) for (const [ds, sid] of Object.entries(cells)) expect(on.schedule[rid][ds]).toBe(sid);
     const off = runGen('standard', 42, {}, seedCells);
     expect(JSON.stringify(on.schedule)).not.toBe(JSON.stringify(off.schedule));
+  });
+});
+
+describe("nightStints 'mix' mode", () => {
+  it('parity rule: even attempts off (attempt 0 = old behaviour), odd on; other settings pass through', () => {
+    expect([0, 1, 2, 3, 4, 5].map(i => nightStintsModeFor('mix', i))).toEqual([false, true, false, true, false, true]);
+    expect(nightStintsModeFor(true, 2)).toBe(true);
+    expect(nightStintsModeFor(false, 3)).toBe(false);
+    expect(nightStintsModeFor(undefined, 3)).toBe(undefined);
+  });
+
+  it('generateSchedule given the raw string mix behaves as OFF (callers resolve it)', () => {
+    const a = runGen('standard', 42);
+    const b = runGen('standard', 42, { nightStints: 'mix' });
+    expect(b.schedule).toEqual(a.schedule);
+  });
+
+  it('best-of with mix: replay from report.replay (seed + recorded mode) reproduces the winner; mode matches parity', () => {
+    const fixture = makeFixture('standard');
+    const baseSeed = 777;
+    const res = generateScheduleBest({ ...fixture, nightStints: 'mix' }, { attempts: 6, baseSeed, repair: false });
+    const rp = res.report.replay;
+    expect(typeof rp.nightStints).toBe('boolean');
+    const idx = [0, 1, 2, 3, 4, 5].find(i => ((baseSeed + i * 0x9E3779B9) >>> 0) === rp.seed);
+    expect(rp.nightStints).toBe(idx % 2 === 1);
+    const again = generateSchedule({ ...fixture, nightStints: rp.nightStints, rng: mulberry32(rp.seed), repair: rp.repair });
+    expect(again.schedule).toEqual(res.schedule);
+  });
+
+  it('flag absent: no nightStints key in replay', () => {
+    const res = generateScheduleBest(makeFixture('standard'), { attempts: 2, baseSeed: 5, repair: false });
+    expect('nightStints' in res.report.replay).toBe(false);
   });
 });

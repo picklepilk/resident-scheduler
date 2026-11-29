@@ -21,7 +21,6 @@ import chiefFixture from './__fixtures__/chiefBenchmark.json';
 const MEASURE = process.env.NIGHT_STINTS_MEASURE === '1';
 const SEEDS = [42, 7, 1234];
 const VARIANTS = (process.env.NIGHT_STINTS_VARIANTS || 'standard,understaffed,vacationHeavy,conferenceBlock,feasible,realScale').split(',');
-const STINT_ARG = process.env.NIGHT_STINTS_OPTS ? JSON.parse(process.env.NIGHT_STINTS_OPTS) : true;
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function stats(fixture, result) {
@@ -60,24 +59,31 @@ function row(label, a) {
 describe.skipIf(!MEASURE)('night stints measurement (not a pass/fail gate)', () => {
   for (const variant of VARIANTS) {
     it(`${variant}: flag off vs on`, async () => {
-      const lines = [`\n=== ${variant} (stints arg: ${JSON.stringify(STINT_ARG)}) ===`];
-      const agg = { betterOn: 0, betterOff: 0, tie: 0, worseErr: 0, worseBlk: 0, worseUnf: 0, worseUnder: 0, shapeBetter: 0 };
+      const lines = [`\n=== ${variant} (arms A off/20, B mix/20, C mix/40) ===`];
+      const mkAgg = () => ({ betterOn: 0, betterOff: 0, worseErr: 0, worseBlk: 0, worseUnf: 0, worseUnder: 0, shapeBetter: 0 });
+      const agg = { B: mkAgg(), C: mkAgg() };
       for (const baseSeed of SEEDS) {
-        const mk = () => (variant === 'realScale' ? makeRealScaleFixture() : makeFixture(variant));
-        const fixture = mk();
-        const opts = { attempts: 20, baseSeed, lnsIters: BASELINE_LNS_ITERS };
-        const off = await generateScheduleBestAsync({ ...fixture }, opts); await tick();
-        const on = await generateScheduleBestAsync({ ...fixture, nightStints: STINT_ARG }, opts); await tick();
-        const so = stats(fixture, off), sn = stats(fixture, on);
-        lines.push(`seed ${baseSeed}`, '  ' + row('off', so), '  ' + row('on', sn));
-        const onBetter = betterQuality(sn.score, so.score), offBetter = betterQuality(so.score, sn.score);
-        lines.push(`  betterQuality(on,off)=${onBetter} betterQuality(off,on)=${offBetter}`);
-        if (onBetter) agg.betterOn++; else if (offBetter) agg.betterOff++; else agg.tie++;
-        if (sn.errors > so.errors) agg.worseErr++;
-        if (sn.blocking > so.blocking) agg.worseBlk++;
-        if (sn.unfilled > so.unfilled) agg.worseUnf++;
-        if (sn.underTarget > so.underTarget) agg.worseUnder++;
-        if (sn.nightShape < so.nightShape) agg.shapeBetter++;
+        const fixture = variant === 'realScale' ? makeRealScaleFixture() : makeFixture(variant);
+        const optsFor = attempts => ({ attempts, baseSeed, lnsIters: BASELINE_LNS_ITERS });
+        const resA = await generateScheduleBestAsync({ ...fixture }, optsFor(20)); await tick();
+        const resB = await generateScheduleBestAsync({ ...fixture, nightStints: 'mix' }, optsFor(20)); await tick();
+        const resC = await generateScheduleBestAsync({ ...fixture, nightStints: 'mix' }, optsFor(40)); await tick();
+        const sA = stats(fixture, resA);
+        lines.push(`seed ${baseSeed}`, '  ' + row('A off/20', sA));
+        for (const [name, res] of [['B', resB], ['C', resC]]) {
+          const sx = stats(fixture, res);
+          lines.push('  ' + row(`${name} mix/${name === 'B' ? 20 : 40}`, sx) + `  won:${res.report.replay.nightStints ? 'ON' : 'off'}`);
+          const g = agg[name];
+          const onB = betterQuality(sx.score, sA.score), offB = betterQuality(sA.score, sx.score);
+          lines.push(`    betterQuality(${name},A)=${onB} betterQuality(A,${name})=${offB}`);
+          if (onB) g.betterOn++;
+          if (offB) g.betterOff++;
+          if (sx.errors > sA.errors) g.worseErr++;
+          if (sx.blocking > sA.blocking) g.worseBlk++;
+          if (sx.unfilled > sA.unfilled) g.worseUnf++;
+          if (sx.underTarget > sA.underTarget) g.worseUnder++;
+          if (sx.nightShape < sA.nightShape) g.shapeBetter++;
+        }
       }
       lines.push(`summary ${JSON.stringify(agg)}`);
       // eslint-disable-next-line no-console
@@ -98,9 +104,10 @@ describe.skipIf(!MEASURE)('night stints measurement (not a pass/fail gate)', () 
     const allResidents = [...em, ...off];
     const fixture = { allResidents, block: { ...chiefFixture.block, schedule: {} }, coverage: {}, eligOverrides: {}, appSettings: {}, dayRules: {}, blocksHistory: [], ayConf: {} };
     const lines = ['\n=== chief benchmark (chief isolated 15, guard ceiling 28) ==='];
-    const rOff = generateScheduleBest({ ...fixture }, { baseSeed: 20260827 }); await tick();
-    const rOn = generateScheduleBest({ ...fixture, nightStints: STINT_ARG }, { baseSeed: 20260827 });
-    lines.push('  ' + row('off', stats(fixture, rOff)), '  ' + row('on', stats(fixture, rOn)));
+    const rA = generateScheduleBest({ ...fixture }, { baseSeed: 20260827 }); await tick();
+    const rB = generateScheduleBest({ ...fixture, nightStints: 'mix' }, { baseSeed: 20260827 }); await tick();
+    const rC = generateScheduleBest({ ...fixture, nightStints: 'mix' }, { baseSeed: 20260827, attempts: 40 });
+    lines.push('  ' + row('A off/20', stats(fixture, rA)), '  ' + row('B mix/20', stats(fixture, rB)) + `  won:${rB.report.replay.nightStints ? 'ON' : 'off'}`, '  ' + row('C mix/40', stats(fixture, rC)) + `  won:${rC.report.replay.nightStints ? 'ON' : 'off'}`);
     // eslint-disable-next-line no-console
     console.log(lines.join('\n'));
   }, 600000);

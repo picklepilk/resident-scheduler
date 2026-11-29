@@ -47,4 +47,20 @@ describe('G1 worker attempt scoring equals the sequential path', () => {
     const broken = await generateScheduleBestWithWorkers(args, OPTS, null, { workerFactory: () => { throw new Error('no worker'); }, workers: 2 });
     expect(pick(broken)).toEqual(pick(seq));
   }, 360000);
+
+  it("nightStints 'mix': merged slices + precomputedTop deep-equal the sequential 'mix' run (winner mode recorded)", async () => {
+    const args = { ...makeFixture('standard'), nightStints: 'mix' };
+    const seq = generateScheduleBest(args, OPTS);
+    const slices = [];
+    for (const indices of sliceSeeds(OPTS.attempts, 2)) {
+      slices.push(scoreAttemptSlice(args, { baseSeed: OPTS.baseSeed, indices }));
+      await yieldTick();
+    }
+    const merged = mergeAttemptScores(slices, betterQuality);
+    const pre = buildPrecomputedTop(args, { baseSeed: OPTS.baseSeed, scores: merged });
+    expect(pre).not.toBeNull();
+    const par = generateScheduleBest(args, { ...OPTS, precomputedTop: pre });
+    expect(pick(par)).toEqual(pick(seq));
+    expect(typeof seq.report.replay.nightStints).toBe('boolean');
+  }, 360000);
 });

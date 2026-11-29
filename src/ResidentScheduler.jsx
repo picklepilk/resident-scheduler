@@ -38,7 +38,7 @@ import { splitCsvLine, splitName, matchCategory, parseRosterText, parseDateRange
 import { stripNameSuffix, nameTokenSet, tokensIntersect, matchRosterByName } from './lib/nameMatch.js';
 import { normalizeVarietyRule, varietyStats, DEFAULT_VARIETY_RULE, VARIETY_MAX_VALUE } from './lib/variety.js';
 import { computeQualityMetrics, computeQualityVector, betterQuality, nightRunsOf, nightFragmentationCost } from './lib/scheduleQuality.js';
-import { DEFAULT_STINT_OPTS, nightShares, orderForNights, planStints, stintStartOrder } from './lib/nightStints.js';
+import { DEFAULT_STINT_OPTS, nightStintsModeFor, nightShares, orderForNights, planStints, stintStartOrder } from './lib/nightStints.js';
 import { buildLastGenerated, sinceGenerateRows, revertRows } from './lib/sinceGenerate.js';
 import { diffSchedules, buildRulePriorityVariants, rankSweepCandidates, isBetterThanBaseline } from './lib/optimizerSweep.js';
 import { mulberry32 } from './lib/rng.js';
@@ -7588,7 +7588,7 @@ export function generateSchedule({ allResidents, block, coverage = {}, eligOverr
   // counters) and the next start date is tried. Whatever minimums stay open fall through to the 'min' pass.
   // rng: exactly one draw per night-eligible resident (orderForNights) and none anywhere else.
   function nightStintPass() {
-    const so = nightStints === true ? {} : nightStints;
+    const so = typeof nightStints === 'object' ? nightStints : {};
     const sopts = { ...DEFAULT_STINT_OPTS, ...so };
     const nightShifts = SHIFTS.filter(sh => sh.type === 'night');
     if (!nightShifts.length) return;
@@ -7697,7 +7697,7 @@ export function generateSchedule({ allResidents, block, coverage = {}, eligOverr
   // run NO fill pass and no repair, so the diagnostics below describe exactly that schedule.
   // `seedUnfilled` supplies that engine's own unfilled slots (no fill pass ran to produce any).
   if (!truePrimaryOnlyMode && !diagnosticsOnly) {
-    if (nightStints) nightStintPass();
+    if (nightStints && nightStints !== 'mix') nightStintPass(); // 'mix' is resolved per attempt by the best-of callers; direct = off
     for (const ds of dates) fillDayPass(ds, s => s.id !== 'TRAUMA-D', 'min');
     for (const ds of dates) fillDayPass(ds, s => s.id === 'TRAUMA-D', 'min');
     // Optional top-up in two sweeps: PED Night before PED Swing (chief 2026-10-31), see lib/optionalPriority.js.
@@ -9104,6 +9104,10 @@ export function replayNightMerge(args, result) {
 // since repair could otherwise trade away something the quality vector doesn't score for zero
 // measured benefit. Across candidates a strictly better result wins; ties keep the earlier-ranked.
 //
+// NIGHT STINTS (round 3 G2): args.nightStints = true | false | 'mix'. 'mix' runs odd attempt indices with night stints ON, even OFF
+// (nightStintsModeFor, shared by this loop, scoreAttemptSlice and buildPrecomputedTop). Each top entry records its `mode`; repair,
+// true-primary steps, night merge, LNS and hole repair all use THAT mode. report.replay.nightStints (present when the caller set the
+// flag) is the winner's resolved boolean: replay with `{...args, nightStints: report.replay.nightStints}` (every recipe below).
 // REPLAY (report.replay, see the true-primary gap-fix block below): when `report.replay.
 // truePrimaryOnly` is false, a plain `generateSchedule({...args, rng: mulberry32(report.replay.seed),
 // repair: report.replay.repair})` reproduces `best` exactly (`repair` is false when the winning
@@ -9220,7 +9224,7 @@ export function scoreAttemptSlice(args, { baseSeed, indices, deadline = 0, strid
   const out = [];
   const runOne = idx => {
     const seed = ((baseSeed >>> 0) + idx * 0x9E3779B9) >>> 0;
-    const res = generateSchedule({ ...deferredArgs, rng: mulberry32(seed), repair: false });
+    const res = generateSchedule({ ...deferredArgs, nightStints: nightStintsModeFor(args.nightStints, idx), rng: mulberry32(seed), repair: false });
     if (!res) return false;
     out.push({ idx, seed, score: scoreGenerationResult(res, args, rulePriority) });
     if (onAttempt) onAttempt(out.length);
@@ -9247,11 +9251,12 @@ export function buildPrecomputedTop(args, { baseSeed, scores, repairCandidates =
   const top = [];
   for (const e of scores.slice(0, Math.max(1, repairCandidates))) {
     if (e.seed !== (((baseSeed >>> 0) + e.idx * 0x9E3779B9) >>> 0)) return null;
-    const res = generateSchedule({ ...args, ctx: genCtx, deferUnderTargetDiagnostics: true, rng: mulberry32(e.seed), repair: false });
+    const mode = nightStintsModeFor(args.nightStints, e.idx);
+    const res = generateSchedule({ ...args, nightStints: mode, ctx: genCtx, deferUnderTargetDiagnostics: true, rng: mulberry32(e.seed), repair: false });
     if (!res) return null;
     const score = scoreGenerationResult(res, args, rulePriority);
     if (JSON.stringify(score) !== JSON.stringify(e.score)) return null;
-    top.push({ seed: e.seed, result: res, score, repaired: false });
+    top.push({ seed: e.seed, result: res, score, repaired: false, mode });
   }
   return { top, attemptsRun: scores.length };
 }
@@ -9325,11 +9330,12 @@ function* generateScheduleBestSteps(args, { attempts = 20, baseSeed, repair = tr
     yield { phase: 'attempt', done: attemptsRun, total: attemptsRun };
   } else for (let i = 0; i < attempts || (attemptDeadline && Date.now() < attemptDeadline); i++) {
     const seed = (resolvedBaseSeed + i * 0x9E3779B9) >>> 0;
-    const res = generateSchedule({ ...deferredArgs, rng: mulberry32(seed), repair: false });
+    const mode = nightStintsModeFor(args.nightStints, i);
+    const res = generateSchedule({ ...deferredArgs, nightStints: mode, rng: mulberry32(seed), repair: false });
     if (!res) return null;
     attemptsRun = i + 1;
     const score = scoreGenerationResult(res, args, rulePriority);
-    top.push({ seed, result: res, score, repaired: false });
+    top.push({ seed, result: res, score, repaired: false, mode });
     // Array.sort is stable, so equal-quality entries keep attempt order.
     top.sort((a, b) => (betterQuality(a.score, b.score) ? -1 : betterQuality(b.score, a.score) ? 1 : 0));
     if (top.length > Math.max(1, repairCandidates)) top.length = Math.max(1, repairCandidates);
@@ -9356,9 +9362,9 @@ function* generateScheduleBestSteps(args, { attempts = 20, baseSeed, repair = tr
     for (let k = 0; k < total; k++) {
       yield { phase: 'repair', done: k + 1, total };
       let cand = top[k];
-      const repaired = generateSchedule({ ...deferredArgs, rng: mulberry32(cand.seed), repair: true });
+      const repaired = generateSchedule({ ...deferredArgs, nightStints: cand.mode, rng: mulberry32(cand.seed), repair: true });
       const repairedScore = scoreGenerationResult(repaired, args, rulePriority);
-      if (betterQuality(repairedScore, cand.score)) cand = { seed: cand.seed, result: repaired, score: repairedScore, repaired: true };
+      if (betterQuality(repairedScore, cand.score)) cand = { seed: cand.seed, result: repaired, score: repairedScore, repaired: true, mode: cand.mode };
       finalists.push(cand);
       if (!winner || betterQuality(cand.score, winner.score)) winner = cand;
     }
@@ -9396,7 +9402,7 @@ function* generateScheduleBestSteps(args, { attempts = 20, baseSeed, repair = tr
     yield { phase: 'finalize' };
     const trueKeptCells = originalKeptCells(args);
     const fixAttempt = generateSchedule({
-      ...deferredArgs,
+      ...deferredArgs, nightStints: best.mode,
       block: { ...args.block, schedule: best.result.schedule },
       rng: mulberry32(best.seed),
       repair: 'truePrimaryOnly',
@@ -9434,7 +9440,7 @@ function* generateScheduleBestSteps(args, { attempts = 20, baseSeed, repair = tr
       // path already guarantees it can't introduce a new error on its own; this stays a hard
       // backstop rather than relying on that alone.
       if (fixedScore.errorCount <= best.score.errorCount) {
-        best = { seed: best.seed, result: fixedResult, score: fixedScore, repaired: best.repaired };
+        best = { seed: best.seed, result: fixedResult, score: fixedScore, repaired: best.repaired, mode: best.mode };
         // Under-target lift on a truePrimaryOnly winner (2026-10-31): such a winner skipped repairPass,
         // so Phase 5 never ran and under-target residents kept legal-but-unused slots. Run it as its
         // own replayable step (repair:'truePrimaryLift', same seed/keptCells recipe) and adopt only on
@@ -9442,7 +9448,7 @@ function* generateScheduleBestSteps(args, { attempts = 20, baseSeed, repair = tr
         // costs a higher-priority slot is discarded. Strict eligibility only: as-needed exceptions
         // live in lateAsNeededSweep, which this mode never runs.
         const liftAttempt = generateSchedule({
-          ...deferredArgs,
+          ...deferredArgs, nightStints: best.mode,
           block: { ...args.block, schedule: best.result.schedule },
           rng: mulberry32(best.seed),
           repair: 'truePrimaryLift',
@@ -9467,7 +9473,7 @@ function* generateScheduleBestSteps(args, { attempts = 20, baseSeed, repair = tr
           };
           const liftedScore = scoreGenerationResult(liftedResult, args, rulePriority);
           if (betterQuality(liftedScore, best.score)) {
-            best = { seed: best.seed, result: liftedResult, score: liftedScore, repaired: best.repaired };
+            best = { seed: best.seed, result: liftedResult, score: liftedScore, repaired: best.repaired, mode: best.mode };
           }
         }
       }
@@ -9481,7 +9487,7 @@ function* generateScheduleBestSteps(args, { attempts = 20, baseSeed, repair = tr
   // (so LNS refills start from consolidated nights) and again after it. Same `repair` gate as LNS.
   let nightMergeInfo = null;
   const runNightMerge = () => {
-    const nm = nightMergePass({ args, current: best, rulePriority, trueKeptCells: originalKeptCells(args) });
+    const nm = nightMergePass({ args: { ...args, nightStints: best.mode }, current: best, rulePriority, trueKeptCells: originalKeptCells(args) });
     best = nm.current;
     nightMergeInfo = { passes: (nightMergeInfo?.passes || 0) + 1, accepted: (nightMergeInfo?.accepted || 0) + nm.accepted, evals: (nightMergeInfo?.evals || 0) + nm.evals };
   };
@@ -9495,7 +9501,7 @@ function* generateScheduleBestSteps(args, { attempts = 20, baseSeed, repair = tr
     const lnsCapMs = timeBudgetMs > 0 ? Math.max(0, startedAt + timeBudgetMs - Date.now() - (holeRepair ? 1000 : 0)) : lnsTimeMs;
     if (timeBudgetMs <= 0 || lnsCapMs > 0) {
       const lnsIt = lnsPassSteps({
-        args, genCtx, current: best, rulePriority, trueKeptCells: originalKeptCells(args),
+        args: { ...args, nightStints: best.mode }, genCtx, current: best, rulePriority, trueKeptCells: originalKeptCells(args),
         seed: lnsSeed, iters: lnsIters, timeMs: lnsCapMs,
       });
       let st = lnsIt.next();
@@ -9513,7 +9519,7 @@ function* generateScheduleBestSteps(args, { attempts = 20, baseSeed, repair = tr
   if (repair && holeRepair) {
     yield { phase: 'finalize' };
     const hrSeed = (resolvedBaseSeed ^ 0x5A5A5A5A) >>> 0;
-    const hr = holeRepairPass({ args, genCtx, current: best, rulePriority, trueKeptCells: originalKeptCells(args), seed: hrSeed });
+    const hr = holeRepairPass({ args: { ...args, nightStints: best.mode }, genCtx, current: best, rulePriority, trueKeptCells: originalKeptCells(args), seed: hrSeed });
     if (hr.applied) { best = hr.current; holeRepairInfo = { seed: hrSeed }; }
   }
 
@@ -9556,7 +9562,7 @@ function* generateScheduleBestSteps(args, { attempts = 20, baseSeed, repair = tr
   // required to reproduce this exact schedule.
   // `repair` is true only when the repaired run was adopted: an unrepaired winner replays with
   // repair:false (a repair:true replay would mutate it into a different schedule).
-  best.result.report.replay = { seed: best.seed, truePrimaryOnly: !!best.result.report.truePrimaryFixApplied, truePrimaryLift: !!best.result.report.truePrimaryLiftApplied, repair: !!best.repaired, lns: lnsInfo && lnsInfo.iters > 0 ? { seed: lnsInfo.seed, iters: lnsInfo.iters } : null, holeRepair: holeRepairInfo };
+  best.result.report.replay = { seed: best.seed, truePrimaryOnly: !!best.result.report.truePrimaryFixApplied, truePrimaryLift: !!best.result.report.truePrimaryLiftApplied, repair: !!best.repaired, lns: lnsInfo && lnsInfo.iters > 0 ? { seed: lnsInfo.seed, iters: lnsInfo.iters } : null, holeRepair: holeRepairInfo, ...(args.nightStints ? { nightStints: !!best.mode } : {}) };
   if (lnsInfo) best.result.report.lnsAccepted = lnsInfo.accepted;
   if (nightMergeInfo) best.result.report.nightMergeAccepted = nightMergeInfo.accepted;
   if (nightMergeInfo) best.result.report.nightMergeEvals = nightMergeInfo.evals;

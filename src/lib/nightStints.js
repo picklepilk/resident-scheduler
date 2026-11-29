@@ -75,3 +75,11 @@ export function stintStartOrder(unmet, len) {
   starts.sort((a, b) => (Number(b.full) - Number(a.full)) || (b.total - a.total) || (a.s - b.s));
   return starts.map(x => x.s);
 }
+
+// Per-attempt night-stints mode. `setting` is the caller's `nightStints` arg: 'mix' means odd attempt
+// indices run with stints ON and even ones OFF (attempt 0, the base seed, is always the old behaviour), so
+// best-of-N selection decides per block. Any other value (true/false/options object/undefined) is returned
+// unchanged. The ONE place that rule lives: sequential loop, worker slices and buildPrecomputedTop all call it.
+export function nightStintsModeFor(setting, idx) {
+  return setting === 'mix' ? idx % 2 === 1 : setting;
+}
