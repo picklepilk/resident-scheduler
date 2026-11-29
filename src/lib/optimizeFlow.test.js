@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatQualityValue, diffSchedules, compareQuality, isStrictImprovement, pickFewestChanges, optimizeBudgetOptions, budgetSeconds, lockedCellsForOptimize } from './optimizeFlow.js';
+import { formatQualityValue, diffSchedules, compareQuality, isStrictImprovement, pickFewestChanges, optimizeBudgetOptions, budgetSeconds, lockedCellsForOptimize, crossoverPayload } from './optimizeFlow.js';
 
 const S = (e, w, lo, hi, q = []) => ({ errors: e, blockingWarnings: w, belowMin: lo, aboveMax: hi, quality: q });
 
@@ -120,5 +120,65 @@ describe('formatQualityValue', () => {
     expect(formatQualityValue(1576.7114289939698)).toBe('1576.7');
     expect(formatQualityValue(2.04)).toBe('2');
     expect(formatQualityValue(NaN)).toBe('0');
+  });
+});
+
+describe('crossoverPayload', () => {
+  const sched = (...cells) => { const o = {}; for (const [r, d, s] of cells) (o[r] = o[r] || {})[d] = s; return o; };
+  const cand = (machine, q, optimized, ok = true) => ({ machine, ok, summary: S(0, 0, 0, 0, [q]), optimized });
+  const A = sched(['r1', '2026-07-01', 'POD-D'], ['r2', '2026-07-01', 'FLEX-D']);
+  const B = sched(['r1', '2026-07-01', 'POD-N'], ['r2', '2026-07-01', 'FLEX-D']);
+  const C = sched(['r1', '2026-07-01', 'POD-D'], ['r2', '2026-07-01', 'PED-D']);
+  const D = sched(['r1', '2026-07-02', 'POD-D']);
+  const E = sched(['r1', '2026-07-03', 'POD-D']);
+
+  it('winner is hint, losers are solutions in hint shape, best first', () => {
+    const w = cand('w', 1, A), l1 = cand('l1', 5, B), l2 = cand('l2', 3, C);
+    const out = crossoverPayload([l1, w, l2], w);
+    expect(out.hint).toEqual([{ residentId: 'r1', date: '2026-07-01', shiftId: 'POD-D' }, { residentId: 'r2', date: '2026-07-01', shiftId: 'FLEX-D' }]);
+    const sols = out.config.outerLns.crossover.solutions;
+    expect(sols).toHaveLength(2);
+    expect(sols[0].find(c => c.residentId === 'r2').shiftId).toBe('PED-D'); // l2 (q3) before l1 (q5)
+    expect(sols[1].find(c => c.residentId === 'r1').shiftId).toBe('POD-N');
+  });
+  it('excludes winner, identical-to-winner and duplicate losers', () => {
+    const w = cand('w', 1, A);
+    const same = cand('same', 2, JSON.parse(JSON.stringify(A)));
+    const b1 = cand('b1', 3, B), b2 = cand('b2', 4, JSON.parse(JSON.stringify(B)));
+    const out = crossoverPayload([w, same, b1, b2], w);
+    expect(out.config.outerLns.crossover.solutions).toHaveLength(1);
+  });
+  it('caps at 3', () => {
+    const w = cand('w', 1, A);
+    const ls = [B, C, D, E].map((s, i) => cand('l' + i, 2 + i, s));
+    expect(crossoverPayload([w, ...ls], w).config.outerLns.crossover.solutions).toHaveLength(3);
+  });
+  it('ignores failed and malformed candidates without throwing', () => {
+    const w = cand('w', 1, A);
+    const bad = [null, undefined, 5, { machine: 'x', ok: false }, { machine: 'y', ok: true, summary: S(0, 0, 0, 0, [2]), optimized: 'junk' },
+      { machine: 'z', ok: true, summary: S(0, 0, 0, 0, [2]), optimized: { r1: null, r2: 7 } }, cand('f', 2, B, false)];
+    expect(crossoverPayload([w, ...bad], w)).toBeNull();
+    expect(crossoverPayload(null, w)).toBeNull();
+    expect(crossoverPayload([w], null)).toBeNull();
+    expect(crossoverPayload('x', {})).toBeNull();
+  });
+  it('null when nothing usable', () => {
+    const w = cand('w', 1, A);
+    expect(crossoverPayload([w], w)).toBeNull();
+    expect(crossoverPayload([w, cand('s', 2, A)], w)).toBeNull();
+  });
+  it('does not mutate inputs and sets no neighborhoods', () => {
+    const w = cand('w', 1, A), l = cand('l', 2, B);
+    const cs = [w, l], snap = JSON.stringify(cs);
+    const out = crossoverPayload(cs, w);
+    expect(JSON.stringify(cs)).toBe(snap);
+    expect(Object.keys(out.config)).toEqual(['outerLns']);
+    expect(Object.keys(out.config.outerLns)).toEqual(['crossover']);
+    out.hint.push({}); out.config.outerLns.crossover.solutions[0].push({});
+    expect(JSON.stringify(cs)).toBe(snap);
+  });
+  it('getSchedule option', () => {
+    const w = { machine: 'w', ok: true, summary: S(0, 0, 0, 0, [1]), s: A }, l = { machine: 'l', ok: true, summary: S(0, 0, 0, 0, [2]), s: B };
+    expect(crossoverPayload([w, l], w, { getSchedule: c => c.s }).config.outerLns.crossover.solutions).toHaveLength(1);
   });
 });

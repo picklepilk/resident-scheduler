@@ -279,3 +279,52 @@ export function aggregateBestOfJobs(entries) {
   const err = per.filter(p => p.error).map(p => `${p.machine}: ${p.error}`).join('; ');
   return { status: 'failed', error: err || 'every machine failed', progress, perMachine: per };
 }
+
+// ─── CROSSOVER (round 3, S4; not wired into the UI yet) ─────────────────────────────────────────
+export const CROSSOVER_MAX_SOLUTIONS = 3;
+
+// Schedule map -> hint shape [{residentId, date, shiftId}] (what buildSolverPayload emits as `hint`),
+// sorted by resident then date. Untrusted shape: bad input -> [].
+function toHintCells(sched) {
+  return [...cellMap(sched).values()].sort(byResDate).map(c => ({ residentId: c.residentId, date: c.date, shiftId: c.shiftId }));
+}
+const hintKey = cells => cells.map(c => `${c.residentId}\u0000${c.date}\u0000${c.shiftId}`).join('\u0001');
+
+/**
+ * Follow-up job payload that crosses the winning Optimize result with the losing machines' results.
+ * @param {Array} candidates  Best-of candidates as pickBestOfMachines takes them: { machine, ok, summary, <schedule> }.
+ * @param {object} winner     The winning candidate (same object as in `candidates`).
+ * @param {object} [opts]
+ * @param {(c:object)=>object} [opts.getSchedule]  Schedule map { residentId: { date: shiftId } } of a candidate;
+ *                                                  default `c.optimized ?? c.schedule`.
+ * @param {number} [opts.max=3]                    Cap on other solutions (solver cap is 3).
+ * @returns {null | { hint: Array<{residentId,date,shiftId}>, config: { outerLns: { crossover: { solutions: Array[] } } } }}
+ *   null when no usable loser remains. `hint` = winner, `solutions` = distinct losers, best first. Never sets
+ *   `outerLns.neighborhoods`. Pure; never throws.
+ */
+export function crossoverPayload(candidates, winner, opts = {}) {
+  try {
+    const getSchedule = typeof opts?.getSchedule === 'function' ? opts.getSchedule : c => c?.optimized ?? c?.schedule;
+    const m = Math.floor(Number(opts?.max));
+    const max = Math.min(CROSSOVER_MAX_SOLUTIONS, m > 0 ? m : CROSSOVER_MAX_SOLUTIONS);
+    if (!winner || typeof winner !== 'object') return null;
+    const winCells = toHintCells(getSchedule(winner));
+    if (!winCells.length) return null;
+    const seen = new Set([hintKey(winCells)]);
+    const solutions = [];
+    for (const { result } of pickBestOfMachines(candidates).ranked) {
+      if (solutions.length >= max) break;
+      if (result === winner) continue;
+      const cells = toHintCells(getSchedule(result));
+      if (!cells.length) continue;
+      const key = hintKey(cells);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      solutions.push(cells);
+    }
+    if (!solutions.length) return null;
+    return { hint: winCells, config: { outerLns: { crossover: { solutions } } } };
+  } catch {
+    return null;
+  }
+}
