@@ -1035,6 +1035,8 @@ def _solve_pass1(payload: Payload, progress=None, cancel_event=None, deadline: D
                 sub_workers=outer.sub_workers,
                 parallel=outer.parallel,
                 neighborhoods=outer.neighborhoods,
+                crossover=outer.crossover,
+                scope_applied=bool(scope_report and scope_report.get("applied")),
                 curve_rows=curve_rows,
                 clock_start=t_pass1,
                 # OPTIMAL for the QUALITY stage specifically: that stage minimizes the bare quality expr, so its

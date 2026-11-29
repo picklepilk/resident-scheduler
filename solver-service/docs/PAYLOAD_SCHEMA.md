@@ -1845,3 +1845,29 @@ Contracts fixed in Wave 0; each item below is filled in by the change that imple
 `reducedModel: true`: `report.outerLns.reducedModel = {"applied": false, "reason": "not implemented"}`; nothing else changes.
 
 Generator (app side): `generateSchedule({..., nightStints: false})` reserved for the night-stints-first pass.
+
+### S3 as built (`coverageMiss` neighbourhood)
+
+Enable: list `"coverageMiss"` in `config.outerLns.neighborhoods` (an explicit list replaces the default extras, so send `["nightCleanup","qualityWorst","coverageMiss"]` to keep them). Never in the default set. Ignored (not active, absent from `byNeighborhood`) with `tiers: "all"`, when the model has no coverage slacks, when the rank tier is empty, or when listed in `skip`.
+
+Eligibility: offered to the chooser only while some `objective.coverage_slacks[(shiftId, date)]` is > 0 in the current incumbent. With no miss it is removed from the name set passed to `_choose` for that pick (no sub-solve, no extra rng draw; the chooser still round-robins over the remaining names). When it is not enabled, `_choose` receives the unfiltered `stats` dict exactly as before, so the default path draws are unchanged. At most one coverageMiss per parallel batch.
+
+Free set: one missed `(shift, date)` drawn with the neighbourhood's own rng (`randrange` over the sorted misses). Window = that date +/- `max(1, round(2 * scale))` days inside the block (scale adapts like the other names). Residents = every resident with an x var for that shift on that date, plus every resident holding any shift of the same area on a window date in the incumbent. Free every x var of those residents on the window dates; all other x stay fixed to the incumbent.
+
+Sub-solve: a DEDICATED clone, made lazily on first use (`report.outerLns.coverageMiss.cloneMs`), objective `LNS_TIER_SCALE (1_000_000) * rank + quality`. Errors, blocking and rest tiers are bounded `<=` at the incumbent (accepted simplification: rest comes after rank lexicographically but is bounded, not optimized, here); rank is bounded `<=` too. The shared quality clones are untouched. Acceptance is unchanged: strict lexicographic improvement over all five tiers.
+
+Bound re-tightening (only when enabled): the `tier <= value` constraints added before cloning are tracked by constraint index (a clone keeps constraint order). After every accepted step each clone (the `parallel` shared ones, the dedicated one, the lazy merge-verify clone) gets its stored bounds rewritten in place to the new incumbent's tier values: the linear constraint's upper domain bound becomes `ub0 - (value_at_creation - value_now)` (no rebuild, no constraint handle needed). A clone created later is tightened on creation. If any tier bound could not be tracked (not a single linear constraint) coverageMiss is dropped for the run instead of running on stale bounds.
+
+Report: `report.outerLns.byNeighborhood.coverageMiss` (same stats as the others) and `report.outerLns.coverageMiss = {missesAtStart, missesAtEnd, cloneMs}` (counts of coverage slack variables above 0 at the start / end incumbent).
+
+### S4 as built (`crossover` neighbourhood, solver side)
+
+Enable: `config.outerLns.crossover = {"solutions": [<hint-shaped list>, ...]}`, each list `[{residentId, date, shiftId}, ...]` (the payload `hint` shape). Active whenever at least one solution survives parsing; the name does not have to be in `neighborhoods` (listing it with no solutions does nothing). `skip: ["crossover"]` turns it off; its size multiplier is in `report.outerLns.scales`. Absent / empty = not active, zero cost, default path unchanged.
+
+Parse (`lns_outer._parse_crossover`, local: `payload.py` imports `lns_outer`): never raises. Non-dict `crossover` or non-list `solutions` give none; a non-list solution is dropped; within a solution, cells that are not dicts or lack a non-empty string `residentId` / `date` / `shiftId` are dropped; a solution left with no cells is dropped; at most 3 kept. Stored on `OuterLnsConfig.crossover` as a tuple of tuples of `(residentId, date, shiftId)`.
+
+Free set per step: round-robin over the stored solutions that differ from the current incumbent at all. A resident-day `(rid, date)` "differs" when the incumbent's shift there differs from the solution's (one side empty counts). Free every x var of each differing resident-day. Never freed and not counted: resident-days with a locked cell; resident-days outside `config.scope` (dates / residentIds) or in `scope.keepCells` (when scope was applied: `solve.py` passes `scope_applied`; a scope that was ignored fixes nothing, so nothing is excluded); resident-days with no x var. If the free x vars exceed `min(0.9, 0.4 * scale)` of all x vars (scale starts 1.0, so 40%; it adapts like the other neighbourhoods), a random subset of the differing resident-days that fits is kept (own rng use). When every stored solution equals the incumbent on all free-able resident-days the name is not offered for that pick (dropped from the chooser's name set: no sub-solve, no draw). Eligibility follows the CURRENT incumbent, so it can switch on after an accepted step.
+
+Sub-solve: the ordinary shared quality clone; objective, tier bounds and acceptance unchanged. The sub-solve is hinted with the incumbent (not the other solution's values; skipped to keep `_set_hint` unchanged).
+
+Report: `report.outerLns.byNeighborhood.crossover` (same stats as the others) and `report.outerLns.crossover = {solutions, diffCells}`: `solutions` = count kept after parsing, `diffCells[i]` = free-able differing resident-days of solution `i` against the start incumbent.
