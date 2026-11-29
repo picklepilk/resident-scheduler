@@ -3780,6 +3780,16 @@ const CHANGELOG = [
       "**Until it levels off** now judges by how much of the run's total gain is still arriving, so it no longer stops early on blocks with a large fixed score.",
     ],
   },
+  // Generate on several cores entry: same non-interrupting insert (CHANGELOG[0] unchanged).
+  {
+    id: '2026-11-28-generate-more-drafts',
+    date: '2026-11-28',
+    title: 'Generate tries more drafts in the same time',
+    items: [
+      '**Generate** now builds its trial drafts on several processor cores at once. In the same 20 seconds it tries about four times as many drafts and keeps the best, so the starting schedule is more often a good one.',
+      'Nothing to set up. On a device that cannot do this, Generate works as before.',
+    ],
+  },
   // Variety rule entry: same non-interrupting insert (CHANGELOG[0] unchanged).
   {
     id: '2026-11-22-shift-variety',
