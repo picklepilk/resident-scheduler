@@ -43,7 +43,8 @@ from solver.stall import StallStop
 NEIGHBORHOODS = ("window", "residents", "shiftWindow", "worstTerms")
 # Extras (config.outerLns.neighborhoods / eligibilityGroup), added to the four above.
 # nightCleanup / qualityWorst (2026-11-23): quality-tier-aware, see _Neighborhoods.night_cleanup / quality_worst.
-OPTIONAL_NEIGHBORHOODS = ("eligibilityGroup", "nightCleanup", "qualityWorst")
+# coverageMiss / crossover (round 3, 2026-11-28): OFF unless asked for, see _Neighborhoods.coverage_miss / crossover.
+OPTIONAL_NEIGHBORHOODS = ("eligibilityGroup", "nightCleanup", "qualityWorst", "coverageMiss", "crossover")
 # "Night search", default ON since 2026-11-24 (owner; bench base4b/base4c on top of quick start: better in 20 of 24
 # paired 5 min runs and 7 of 8 at 15 min, about 3 fewer isolated nights). Used when `neighborhoods` is absent or
 # not a list; an explicit list (even []) replaces it. Old behaviour: {neighborhoods: [], shrinkOnTimeout: false}.
@@ -107,7 +108,36 @@ class OuterLnsConfig:
     timing_probe: int = 0  # > 0: every Nth sub-solve logs to the response so presolve / search time can be split
     sub_params: tuple = ()  # ((name, value), ...) CP-SAT parameters applied to SUB-solves only (config.satParams reaches all solves)
     reduced_model: bool = False  # reserved; parsed, ignored, reported {applied: false}
-    crossover: tuple = ()  # reserved for the `crossover` neighbourhood: other solutions to cross the incumbent with
+    crossover: tuple = ()  # `crossover` neighbourhood: up to 3 other solutions, each a tuple of (residentId, date, shiftId)
+
+
+MAX_CROSSOVER_SOLUTIONS = 3
+
+
+def _parse_crossover(raw) -> tuple:
+    """Lenient parse of `config.outerLns.crossover` = {solutions: [[{residentId, date, shiftId}, ...], ...]}: non-dict /
+    non-list shapes give (); a malformed cell (non-dict, missing or non-string field) is dropped; a solution left with no
+    cells is dropped; at most MAX_CROSSOVER_SOLUTIONS kept. Never raises. (Mirrors payload._parse_alternate_hints'
+    tolerance, but local: payload.py imports this module.)"""
+    sols = raw.get("solutions") if isinstance(raw, dict) else None
+    if not isinstance(sols, (list, tuple)):
+        return ()
+    out = []
+    for entry in sols:
+        if not isinstance(entry, (list, tuple)):
+            continue
+        cells = []
+        for c in entry:
+            if not isinstance(c, dict):
+                continue
+            rid, d, sid = c.get("residentId"), c.get("date"), c.get("shiftId")
+            if isinstance(rid, str) and isinstance(d, str) and isinstance(sid, str) and rid and d and sid:
+                cells.append((rid, d, sid))
+        if cells:
+            out.append(tuple(cells))
+        if len(out) >= MAX_CROSSOVER_SOLUTIONS:
+            break
+    return tuple(out)
 
 
 def parse_outer_lns(raw) -> OuterLnsConfig:
@@ -168,6 +198,7 @@ def parse_outer_lns(raw) -> OuterLnsConfig:
         # Same validation (and failure mode: ValueError -> request rejected) as config.satParams.
         sub_params=tuple(sorted(validate_params(raw["subParams"]).items())) if isinstance(raw.get("subParams"), dict) else (),
         reduced_model=raw.get("reducedModel") is True,
+        crossover=_parse_crossover(raw.get("crossover")),
         skip=tuple(n for n in NEIGHBORHOODS + OPTIONAL_NEIGHBORHOODS if isinstance(raw.get("skip"), (list, tuple)) and n in raw["skip"]),
     )
 
@@ -488,8 +519,93 @@ class _Neighborhoods:
             free.update(self.by_resident.get(r, []))
         return free
 
+    # ---- round 3 neighborhoods (opt-in) ----
+
+    def coverage_misses(self, solution) -> list:
+        """Sorted (shiftId, date) pairs whose coverage slack is above 0 in `solution` (inside this block's dates)."""
+        vals = self._values(solution)
+        return sorted(k for k, v in self.objective.coverage_slacks.items() if k[1] in self.date_index and int(vals[v.index]) > 0)
+
+    def coverage_miss(self, solution) -> set:
+        """Aim at one missed (shift, date): pick it at random (own rng use), window = date +/- pad days (pad =
+        max(1, round(2 * scale))) inside the block; free every x of the residents who could take the shift that
+        date (have an x var for it) plus residents holding a shift of the same area on any window date, on the
+        window dates only."""
+        misses = self.coverage_misses(solution)
+        if not misses:
+            return self.window(solution)  # callers never pick it without a miss; defensive
+        sid, date = misses[self.rng.randrange(len(misses))]
+        pad = max(1, round(2 * self.scale["coverageMiss"]))
+        i = self.date_index[date]
+        win = set(self.dates[max(0, i - pad):min(len(self.dates) - 1, i + pad) + 1])
+        area = self._shift_attr(sid, "area")
+        group = {rid for rid, _v in self.store.by_shift_date.get((sid, date), [])}
+        vals = self._values(solution)
+        for (rid, s2, d), var in self.store.x.items():
+            if d in win and int(vals[var.index]) == 1 and area is not None and self._shift_attr(s2, "area") == area:
+                group.add(rid)
+        return {k for r in group for k in self.by_resident.get(r, []) if k[2] in win}
+
+    def set_crossover(self, solutions, fixed_rd) -> None:
+        """`solutions`: tuples of (rid, date, sid) cells; `fixed_rd`: resident-days already held by the model
+        (locked cells, scope / keepCells) and never freed."""
+        self.cx_solutions = [{(rid, d): sid for rid, d, sid in sol} for sol in solutions]
+        self.cx_fixed = set(fixed_rd)
+        self._cx_next = 0
+        self._cx_cache = None
+
+    def crossover_diffs(self, solution) -> list:
+        """Per stored solution: sorted list of free-able resident-days (rid, date) where the incumbent's shift differs
+        from the solution's (one side empty counts). Only resident-days with an x var, not fixed."""
+        cache = getattr(self, "_cx_cache", None)
+        if cache is not None and cache[0] is solution:
+            return cache[1]
+        vals = self._values(solution)
+        inc: dict = {}
+        for (rid, sid, d), var in self.store.x.items():
+            if int(vals[var.index]) == 1:
+                inc[(rid, d)] = sid
+        diffs = []
+        for sol in self.cx_solutions:
+            rds = {rd for rd in set(inc) | set(sol) if rd in self.store.by_resident_date and rd not in self.cx_fixed and inc.get(rd) != sol.get(rd)}
+            diffs.append(sorted(rds))
+        self._cx_cache = (solution, diffs)
+        return diffs
+
+    def crossover_eligible(self, solution) -> bool:
+        return any(self.crossover_diffs(solution))
+
+    def crossover(self, solution) -> set:
+        """Free every x of the resident-days where the incumbent differs from one stored solution (round-robin over
+        the solutions that differ at all). Over 40% * scale of all x vars (max 90%): keep a random subset of the
+        differing resident-days that fits."""
+        diffs = self.crossover_diffs(solution)
+        n = len(diffs)
+        rds = None
+        for off in range(n):
+            j = (self._cx_next + off) % n
+            if diffs[j]:
+                self._cx_next = j + 1
+                rds = list(diffs[j])
+                break
+        if rds is None:
+            return set()
+        cap = max(1, int(len(self.keys) * min(0.9, 0.4 * self.scale["crossover"])))
+        sizes = {rd: len(self.store.by_resident_date[rd]) for rd in rds}
+        if sum(sizes.values()) > cap:
+            self.rng.shuffle(rds)
+            kept, used = [], 0
+            for rd in rds:
+                if used + sizes[rd] <= cap:
+                    kept.append(rd)
+                    used += sizes[rd]
+            rds = kept
+        return {(rd[0], sid, rd[1]) for rd in rds for sid, _v in self.store.by_resident_date[rd]}
+
     def pick(self, name: str, solution) -> set:
         return {
+            "coverageMiss": self.coverage_miss,
+            "crossover": self.crossover,
             "nightCleanup": self.night_cleanup,
             "qualityWorst": self.quality_worst,
             "eligibilityGroup": self.eligibility_group,
@@ -554,6 +670,8 @@ def run_outer_lns(
     clock_start=None,
     timing_probe=None,
     sub_params=None,
+    crossover=None,
+    scope_applied=None,
 ):
     """Improve `solver`'s incumbent until `deadline` (a `time.time()` value). Returns `(solver, report)`:
     `solver` is the CpSolver holding the best solution (the input one if nothing was accepted) and `report`
@@ -594,6 +712,15 @@ def run_outer_lns(
     (not proven OPTIMAL) without a strict gain. Both default to `payload.config.outer_lns` (None = read
     from there; solve.py passes only `neighborhoods`). `report["timing"]` = {fixSeconds, solveSeconds,
     otherSeconds}; no presolve split (CP-SAT exposes none without parsing its log).
+
+    Round 3 (both OFF unless asked for; docs/PAYLOAD_SCHEMA.md "S3 as built" / "S4 as built"):
+    `coverageMiss` (listed in `neighborhoods`; ignored with tiers="all" or no coverage tier): eligible only while some
+    coverage slack is > 0 in the incumbent; its sub-solves run on a DEDICATED clone whose objective is
+    LNS_TIER_SCALE * rank + quality (errors / blocking / rest bounded <= incumbent). Because rank can now drop, every
+    stored tier bound on the clones is re-tightened in place after an accept. `crossover` (non-empty
+    `config.outerLns.crossover.solutions`, or the `crossover` kwarg): frees the resident-days where the incumbent
+    differs from one stored solution, on the ordinary quality clone. `scope_applied` (None = assume applied when
+    `config.scope` is set) says whether scope fixed the out-of-scope cells in the model.
     """
     model = build_result.model
     store = build_result.store
@@ -638,9 +765,22 @@ def run_outer_lns(
     gate = StallRuleGate(sub_stall_off_below, sub_stall_on_at, sub_stall_window) if adaptive else None
     steps_on = steps_off = 0
     steps: list = []  # per-step record, capped at MAX_STEP_RECORDS (report["steps"])
-    active = tuple(n for n in NEIGHBORHOODS if n not in skip) + tuple(n for n in OPTIONAL_NEIGHBORHOODS if n in (neighborhoods or ()) and n not in skip)
+    if crossover is None:
+        crossover = tuple(getattr(cfg_outer, "crossover", ()) or ())
+    crossover = tuple(crossover)[:MAX_CROSSOVER_SOLUTIONS]
+    # `crossover` is active whenever it has solutions (listing it in `neighborhoods` alone does nothing); coverageMiss
+    # needs a coverage tier to aim at and is not offered with tiers="all" (that mode already optimizes the rank tier).
+    listed = tuple(n for n in OPTIONAL_NEIGHBORHOODS if n in (neighborhoods or ()) and n not in ("crossover", "coverageMiss"))
+    if ("coverageMiss" in (neighborhoods or ()) and tiers != "all" and objective.coverage_slacks
+            and not isinstance(objective.stage_exprs[stage_names[2]], int)):
+        listed += ("coverageMiss",)
+    if crossover:
+        listed += ("crossover",)
+    active = tuple(n for n in NEIGHBORHOODS if n not in skip) + tuple(n for n in listed if n not in skip)
     if not active:  # skip would empty the set: ignore it
-        active = NEIGHBORHOODS + tuple(n for n in OPTIONAL_NEIGHBORHOODS if n in (neighborhoods or ()))
+        active = NEIGHBORHOODS + listed
+    cm_on = "coverageMiss" in active
+    cx_on = "crossover" in active
     stats = {n: {"tried": 0, "accepted": 0, "gain": 0, "seconds": 0.0} for n in active}
     t_fix = t_solve = 0.0
     parallel = max(1, min(8, int(parallel or 1)))
@@ -676,6 +816,7 @@ def run_outer_lns(
 
     # Earlier tiers can never get worse: hard bounds at the incumbent's value (redundant with the bounds
     # `_solve_staged` already added, but also covers the hint-fallback path where none were added).
+    bound_rec: dict = {}  # coverageMiss only: tier -> (constraint index, ub at creation, tier value at creation)
     if all_mode:
         pi = list(stage_names).index(primary)
         for n in stage_names[: pi + 1]:
@@ -687,8 +828,18 @@ def run_outer_lns(
         for n in stage_names:
             if n == quality_name or isinstance(objective.stage_exprs[n], int):
                 continue
-            model.add(objective.stage_exprs[n] <= incumbent_tiers[n])
+            if cm_on:
+                n_before = len(model.proto.constraints)
+                model.add(objective.stage_exprs[n] <= incumbent_tiers[n])
+                cons = model.proto.constraints
+                if len(cons) == n_before + 1 and cons[n_before].has_linear and len(cons[n_before].linear.domain) == 2:
+                    bound_rec[n] = (n_before, cons[n_before].linear.domain[1], incumbent_tiers[n])
+            else:
+                model.add(objective.stage_exprs[n] <= incumbent_tiers[n])
         model.minimize(quality_expr)
+    if cm_on and any(n not in bound_rec for n in stage_names if n != quality_name and not isinstance(objective.stage_exprs[n], int)):
+        cm_on = False  # a tier bound could not be tracked for in-place rewriting: coverageMiss would run on stale bounds
+        stats.pop("coverageMiss", None)
     t_cl = time.time()
     subs = [model.clone() for _ in range(parallel)]
     clone_ms = (time.time() - t_cl) * 1000.0
@@ -699,6 +850,49 @@ def run_outer_lns(
     x_items = list(store.x.items())
     hood = _Neighborhoods(payload, store, objective, random.Random(seed))
     rng = hood.rng
+
+    # ---- round 3: coverageMiss (dedicated clone + in-place bound re-tightening), crossover (diff-driven) ----
+    cm_sub = None  # lazily cloned dedicated coverageMiss model
+    cm_clone_ms = 0.0
+
+    def _misses_now() -> list:
+        return [k for k, v in objective.coverage_slacks.items() if solution[v.index] > 0]
+
+    def _retighten(sub) -> None:
+        """Rewrite each stored tier-bound constraint (`tier <= value`) on `sub` to the current incumbent's tier
+        value, in place: the clone keeps constraint order, so the index recorded on `model` is valid, and only the
+        linear constraint's upper domain bound moves (ub0 - (value at creation - value now))."""
+        cons = sub.proto.constraints
+        for n, (idx, ub0, v0) in bound_rec.items():
+            dom = cons[idx].linear.domain
+            if len(dom) == 2:
+                dom[1] = ub0 - (v0 - incumbent_tiers[n])
+
+    def _get_cm_sub():
+        nonlocal cm_sub, cm_clone_ms
+        if cm_sub is None:
+            t0_ = time.time()
+            cm_sub = model.clone()
+            rank_expr = objective.stage_exprs[stage_names[2]]
+            cm_sub.minimize(LNS_TIER_SCALE * rank_expr + quality_expr)
+            _retighten(cm_sub)
+            cm_clone_ms = (time.time() - t0_) * 1000.0
+        return cm_sub
+
+    cm_start = len(_misses_now()) if cm_on else 0
+    cx_report = None
+    if cx_on:
+        fixed_rd = {(lc.resident_id, lc.date) for lc in getattr(payload, "locked", ()) or ()}
+        scope_cfg = getattr(getattr(payload, "config", None), "scope", None)
+        if scope_cfg is not None and scope_applied is not False:
+            lo, hi = scope_cfg.dates if scope_cfg.dates else (None, None)
+            rids_in = set(scope_cfg.resident_ids)
+            keep = set(scope_cfg.keep_cells)
+            for (rid, d) in store.by_resident_date:
+                if (lo is not None and not (lo <= d <= hi)) or (rids_in and rid not in rids_in) or (rid, d) in keep:
+                    fixed_rd.add((rid, d))
+        hood.set_crossover(crossover, fixed_rd)
+        cx_report = {"solutions": len(crossover), "diffCells": [len(d) for d in hood.crossover_diffs(incumbent_solver)]}
 
     def _set_domains(sub, free: set) -> None:
         vars_pb = sub.proto.variables
@@ -798,6 +992,8 @@ def run_outer_lns(
         nonlocal ver
         if ver is None:
             ver = model.clone()
+            if cm_on:
+                _retighten(ver)
         vars_pb = ver.proto.variables
         for _key, var in x_items:
             vp = vars_pb[var.index]
@@ -863,7 +1059,16 @@ def run_outer_lns(
         attempts = 0
         while len(batch) < parallel and attempts < (1 if parallel == 1 else 6 * parallel):
             attempts += 1
-            name = _choose(stats, rng, iteration, chooser, history)
+            view = stats
+            if cm_on or cx_on:  # round-3 names are offered only while eligible (no rng draw / cost otherwise)
+                skip_now = set()
+                if cm_on and (not _misses_now() or any(b[0] == "coverageMiss" for b in batch)):
+                    skip_now.add("coverageMiss")
+                if cx_on and not hood.crossover_eligible(incumbent_solver):
+                    skip_now.add("crossover")
+                if skip_now:
+                    view = {n: v for n, v in stats.items() if n not in skip_now}
+            name = _choose(view, rng, iteration, chooser, history)
             free = hood.pick(name, incumbent_solver)
             iteration += 1
             if not free:
@@ -882,11 +1087,12 @@ def run_outer_lns(
         setup_ms: list = []  # per batch entry: (domainsMs, hintMs, makeSolverMs)
         probes: list = []
         t_a = time.time()
+        bsubs = [(_get_cm_sub() if name_ == "coverageMiss" else subs[j_]) for j_, (name_, _f, _i) in enumerate(batch)]
         for j, (name, free, it) in enumerate(batch):
             t_b = time.time()
-            _set_domains(subs[j], free)
+            _set_domains(bsubs[j], free)
             t_c = time.time()
-            _set_hint(subs[j])
+            _set_hint(bsubs[j])
             t_d = time.time()
             probe_j = timing_probe > 0 and n_sub % timing_probe == 0
             n_sub += 1
@@ -898,9 +1104,9 @@ def run_outer_lns(
         out: list = [None] * len(batch)
         rule_now = gate.on if gate is not None else True  # fixed for the whole batch
         if len(batch) == 1:
-            _run_one(runs[0], subs[0], out, 0, rule_now, probes[0])
+            _run_one(runs[0], bsubs[0], out, 0, rule_now, probes[0])
         else:
-            threads = [threading.Thread(target=_run_one, args=(runs[j], subs[j], out, j, rule_now, probes[j]), daemon=True) for j in range(len(batch))]
+            threads = [threading.Thread(target=_run_one, args=(runs[j], bsubs[j], out, j, rule_now, probes[j]), daemon=True) for j in range(len(batch))]
             for t in threads:
                 t.start()
             for t in threads:
@@ -993,6 +1199,10 @@ def run_outer_lns(
         solution = list(accepted_slv.response_proto.solution)
         incumbent_tiers = accepted_tiers
         last_ord = tuple(incumbent_tiers[n] for n in stage_names)
+        if cm_on:  # an earlier tier (rank) may have dropped: tighten every clone's stored bounds to the new incumbent
+            for sub_ in (*subs, cm_sub, ver):
+                if sub_ is not None:
+                    _retighten(sub_)
         if curve_rows is not None:
             append_curve(curve_rows, [round(time.time() - clock_start, 3), *(incumbent_tiers[n] for n in stage_names)])
         if progress is not None:
@@ -1003,6 +1213,10 @@ def run_outer_lns(
     report["iterations"] = sum(v["tried"] for v in stats.values())
     for v in stats.values():
         v["seconds"] = round(v["seconds"], 2)
+    if cm_on:
+        report["coverageMiss"] = {"missesAtStart": cm_start, "missesAtEnd": len(_misses_now()), "cloneMs": round(cm_clone_ms, 2)}
+    if cx_report is not None:
+        report["crossover"] = cx_report
     if sub_workers > 0:
         report["subWorkers"] = sub_workers
     if parallel > 1:

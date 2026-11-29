@@ -1845,3 +1845,17 @@ Contracts fixed in Wave 0; each item below is filled in by the change that imple
 `reducedModel: true`: `report.outerLns.reducedModel = {"applied": false, "reason": "not implemented"}`; nothing else changes.
 
 Generator (app side): `generateSchedule({..., nightStints: false})` reserved for the night-stints-first pass.
+
+### S3 as built (`coverageMiss` neighbourhood)
+
+Enable: list `"coverageMiss"` in `config.outerLns.neighborhoods` (an explicit list replaces the default extras, so send `["nightCleanup","qualityWorst","coverageMiss"]` to keep them). Never in the default set. Ignored (not active, absent from `byNeighborhood`) with `tiers: "all"`, when the model has no coverage slacks, when the rank tier is empty, or when listed in `skip`.
+
+Eligibility: offered to the chooser only while some `objective.coverage_slacks[(shiftId, date)]` is > 0 in the current incumbent. With no miss it is removed from the name set passed to `_choose` for that pick (no sub-solve, no extra rng draw; the chooser still round-robins over the remaining names). When it is not enabled, `_choose` receives the unfiltered `stats` dict exactly as before, so the default path draws are unchanged. At most one coverageMiss per parallel batch.
+
+Free set: one missed `(shift, date)` drawn with the neighbourhood's own rng (`randrange` over the sorted misses). Window = that date +/- `max(1, round(2 * scale))` days inside the block (scale adapts like the other names). Residents = every resident with an x var for that shift on that date, plus every resident holding any shift of the same area on a window date in the incumbent. Free every x var of those residents on the window dates; all other x stay fixed to the incumbent.
+
+Sub-solve: a DEDICATED clone, made lazily on first use (`report.outerLns.coverageMiss.cloneMs`), objective `LNS_TIER_SCALE (1_000_000) * rank + quality`. Errors, blocking and rest tiers are bounded `<=` at the incumbent (accepted simplification: rest comes after rank lexicographically but is bounded, not optimized, here); rank is bounded `<=` too. The shared quality clones are untouched. Acceptance is unchanged: strict lexicographic improvement over all five tiers.
+
+Bound re-tightening (only when enabled): the `tier <= value` constraints added before cloning are tracked by constraint index (a clone keeps constraint order). After every accepted step each clone (the `parallel` shared ones, the dedicated one, the lazy merge-verify clone) gets its stored bounds rewritten in place to the new incumbent's tier values: the linear constraint's upper domain bound becomes `ub0 - (value_at_creation - value_now)` (no rebuild, no constraint handle needed). A clone created later is tightened on creation. If any tier bound could not be tracked (not a single linear constraint) coverageMiss is dropped for the run instead of running on stale bounds.
+
+Report: `report.outerLns.byNeighborhood.coverageMiss` (same stats as the others) and `report.outerLns.coverageMiss = {missesAtStart, missesAtEnd, cloneMs}` (counts of coverage slack variables above 0 at the start / end incumbent).
