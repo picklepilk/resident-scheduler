@@ -36,6 +36,35 @@ export function diffSchedules(before, after) {
   return { added, removed, changed, kept, total: b.size };
 }
 
+// Model for the review window's changes grid. Rows = residents with a change, columns = dates with a change.
+// cells[rid][date] = { from, to }: from null = was off, to null = now off. Untrusted shape: missing arrays tolerated.
+export function changesGridModel(diff, { residentOrder, residentName } = {}) {
+  const cells = {};
+  const dateSet = new Set();
+  let changeCount = 0;
+  const put = (c, from, to) => {
+    if (!c || typeof c !== 'object' || !c.residentId || !c.date) return;
+    const rid = String(c.residentId), date = String(c.date);
+    (cells[rid] ||= {})[date] = { from, to };
+    dateSet.add(date);
+    changeCount++;
+  };
+  const list = k => (Array.isArray(diff?.[k]) ? diff[k] : []);
+  for (const c of list('removed')) put(c, c?.shiftId ?? null, null);
+  for (const c of list('added')) put(c, null, c?.shiftId ?? null);
+  for (const c of list('changed')) put(c, c?.from ?? null, c?.to ?? null);
+  const dates = [...dateSet].sort();
+  const present = Object.keys(cells);
+  const nameOf = id => (typeof residentName === 'function' ? String(residentName(id)) : id);
+  const ordered = [];
+  const seen = new Set();
+  if (Array.isArray(residentOrder)) {
+    for (const id of residentOrder) if (cells[id] && !seen.has(id)) { seen.add(id); ordered.push(id); }
+  }
+  const rest = present.filter(id => !seen.has(id)).sort((a, b) => nameOf(a).localeCompare(nameOf(b)) || (a < b ? -1 : 1));
+  return { residentIds: [...ordered, ...rest], dates, cells, changeCount };
+}
+
 const QUALITY_LABELS = ['Coverage misses', 'Senior gaps', 'Rest compromises', 'Fairness + shape'];
 const num = v => (Number.isFinite(Number(v)) ? Number(v) : 0);
 

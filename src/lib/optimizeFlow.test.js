@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatQualityValue, diffSchedules, compareQuality, isStrictImprovement, pickFewestChanges, optimizeBudgetOptions, budgetSeconds, lockedCellsForOptimize, crossoverPayload } from './optimizeFlow.js';
+import { formatQualityValue, diffSchedules, compareQuality, isStrictImprovement, pickFewestChanges, optimizeBudgetOptions, budgetSeconds, lockedCellsForOptimize, crossoverPayload, changesGridModel } from './optimizeFlow.js';
 
 const S = (e, w, lo, hi, q = []) => ({ errors: e, blockingWarnings: w, belowMin: lo, aboveMax: hi, quality: q });
 
@@ -180,5 +180,32 @@ describe('crossoverPayload', () => {
   it('getSchedule option', () => {
     const w = { machine: 'w', ok: true, summary: S(0, 0, 0, 0, [1]), s: A }, l = { machine: 'l', ok: true, summary: S(0, 0, 0, 0, [2]), s: B };
     expect(crossoverPayload([w, l], w, { getSchedule: c => c.s }).config.outerLns.crossover.solutions).toHaveLength(1);
+  });
+});
+
+describe('changesGridModel', () => {
+  const diff = {
+    removed: [{ residentId: 'b', date: '2026-07-03', shiftId: 'POD-D' }],
+    added: [{ residentId: 'a', date: '2026-07-01', shiftId: 'PED-D' }],
+    changed: [{ residentId: 'a', date: '2026-07-03', from: 'POD-D', to: 'POD-N' }],
+  };
+  it('builds cells, sorted dates, count', () => {
+    const m = changesGridModel(diff);
+    expect(m.changeCount).toBe(3);
+    expect(m.dates).toEqual(['2026-07-01', '2026-07-03']);
+    expect(m.cells.b['2026-07-03']).toEqual({ from: 'POD-D', to: null });
+    expect(m.cells.a['2026-07-01']).toEqual({ from: null, to: 'PED-D' });
+    expect(m.cells.a['2026-07-03']).toEqual({ from: 'POD-D', to: 'POD-N' });
+  });
+  it('orders by residentOrder, rest by name', () => {
+    expect(changesGridModel(diff, { residentOrder: ['b', 'a'] }).residentIds).toEqual(['b', 'a']);
+    expect(changesGridModel(diff, { residentOrder: ['zz', 'b'] }).residentIds).toEqual(['b', 'a']);
+    const names = { a: 'Resident Z', b: 'Resident A' };
+    expect(changesGridModel(diff, { residentName: id => names[id] }).residentIds).toEqual(['b', 'a']);
+  });
+  it('guards missing / malformed input', () => {
+    for (const bad of [null, undefined, {}, { added: 'x', removed: [null, 3, {}], changed: {} }]) {
+      expect(changesGridModel(bad)).toEqual({ residentIds: [], dates: [], cells: {}, changeCount: 0 });
+    }
   });
 });

@@ -618,3 +618,8 @@ body {
   .dark .tri-optimize-trend--improving { color: #86EFAC; }
   .dark .tri-optimize-trend--levelling { color: #FDE68A; }
 }
+@media screen {
+  .dark .tri-changes-sticky { background-color: #0F1B2D; color: #D6DEE9; border-color: #26364D; }
+  .dark .tri-changes-toggle--on { background-color: #5FB6CC; color: #0B1422; }
+  .dark .tri-changes-off { color: #94A3B8; }
+}

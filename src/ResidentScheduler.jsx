@@ -20413,6 +20413,7 @@ function ScheduleGrid({ liveSetup, onNavigateFix, allResidents, block, updateBlo
         diff={optimizeCompare?.diff} remainingErrors={optimizeCompare?.remainingErrors || []} bestOf={optimizeCompare?.bestOf || null} stoppedEarly={optimizeCompare?.stoppedEarly || null} note={optimizeCompare?.note || null}
         residentName={rid => { const r = allResidents.find(x => x.id === rid); return r ? `${r.lastName}, ${r.firstName}` : rid; }}
         shiftLabel={sid => SHIFT_LABEL_BY_ID[sid] || sid}
+        residentOrder={allResidents.map(r => r.id)} shiftClass={sid => SHIFT_MAP[sid]?.chip || ''}
         onAccept={acceptOptimize} onDiscard={() => setOptimizeCompare(null)}/>
       {/* Long solve "Review in a playground" — reviewLongSolve() already confirmed the solver result
           beats the local one (pickEngineResult) before opening this; this step only names the new

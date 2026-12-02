@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'; // React in scope for the classic JSX runtime under vitest
-import { formatQualityValue } from '../lib/optimizeFlow.js';
+import { formatQualityValue, changesGridModel } from '../lib/optimizeFlow.js';
 
 // Before/after compare for "Optimize on a solver machine". Presentational only: the parent computes
 // rows (compareQuality) and diff (diffSchedules) from src/lib/optimizeFlow.js. Markup mirrors the
@@ -12,6 +12,78 @@ function toneClass(better) {
   if (better === true) return 'text-green-700 font-semibold';
   if (better === false) return 'text-red-700 font-semibold';
   return 'text-gray-500';
+}
+
+const MODES = [['before', 'Before'], ['after', 'After'], ['both', 'Both']];
+
+function dayHeader(date) {
+  const [y, m, d] = String(date).split('-').map(Number);
+  if (!y || !m || !d) return String(date);
+  const dt = new Date(y, m - 1, d); // local date, never UTC
+  return `${dt.toLocaleDateString('en-US', { weekday: 'short' })} ${d}`;
+}
+
+function ChangesGrid({ diff, residentOrder, residentName, shiftLabel, shiftClass }) {
+  const [mode, setMode] = useState('both');
+  const model = changesGridModel(diff, { residentOrder, residentName });
+  if (!model.changeCount) return null;
+  const chip = sid => (typeof shiftClass === 'function' ? shiftClass(sid) : '') || '';
+  const pill = (sid, extra = '') => (sid
+    ? <span className={`tri-changes-chip inline-block px-1 rounded ${chip(sid)} ${extra}`}>{shiftLabel(sid)}</span>
+    : <span className={`tri-changes-off text-gray-500 ${extra}`}>off</span>);
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  return (
+    <div className="mt-4" data-testid="changes-grid">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+        <div className="text-sm font-semibold text-gray-800">Changes</div>
+        <div role="group" aria-label="Show shifts" className="inline-flex rounded-lg border border-gray-300 overflow-hidden">
+          {MODES.map(([k, label]) => (
+            <button key={k} type="button" aria-pressed={mode === k} onClick={() => setMode(k)}
+              className={`tri-changes-toggle px-3 py-1 text-xs min-h-[32px] focus-visible:outline focus-visible:outline-2 ${mode === k ? 'tri-changes-toggle--on bg-gray-800 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'}`}
+              style={{ outlineColor: 'var(--signal)' }}>{label}</button>
+          ))}
+        </div>
+      </div>
+      <div className="text-xs text-gray-600 mb-1" data-testid="changes-summary">
+        {plural(model.changeCount, 'change')} · {plural(model.residentIds.length, 'resident')} · {plural(model.dates.length, 'day')}
+      </div>
+      <div className="overflow-auto max-h-72 border border-gray-200 rounded">
+        <table className="text-[11px] border-collapse">
+          <thead>
+            <tr>
+              <th className="tri-changes-sticky sticky top-0 left-0 z-20 bg-white px-2 py-1 text-left font-medium text-gray-500 border-b border-r border-gray-200">Resident</th>
+              {model.dates.map(dt => (
+                <th key={dt} className="tri-changes-sticky sticky top-0 z-10 bg-white px-1.5 py-1 font-medium text-gray-500 border-b border-gray-200 whitespace-nowrap">{dayHeader(dt)}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {model.residentIds.map(rid => (
+              <tr key={rid}>
+                <th scope="row" className="tri-changes-sticky sticky left-0 z-10 bg-white px-2 py-1 text-left font-medium text-gray-700 border-r border-t border-gray-100 whitespace-nowrap">{residentName(rid)}</th>
+                {model.dates.map(dt => {
+                  const c = model.cells[rid]?.[dt];
+                  if (!c) return <td key={dt} className="px-1.5 py-1 text-center text-gray-300 border-t border-gray-100">.</td>;
+                  return (
+                    <td key={dt} data-changed="true" className="px-1.5 py-1 text-center border-t border-gray-100 whitespace-nowrap align-top">
+                      {mode === 'before' && pill(c.from)}
+                      {mode === 'after' && pill(c.to)}
+                      {mode === 'both' && (
+                        <>
+                          <s className="block text-gray-500 opacity-70" data-testid="cell-from">{c.from ? shiftLabel(c.from) : 'off'}</s>
+                          <span className="block" data-testid="cell-to">{pill(c.to, 'font-semibold ring-1 ring-blue-400')}</span>
+                        </>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
 }
 
 function CellList({ title, items, render, defaultOpen = false }) {
@@ -33,7 +105,7 @@ function CellList({ title, items, render, defaultOpen = false }) {
   );
 }
 
-export default function OptimizeCompareModal({ open, machineName, rows = [], diff, remainingErrors = [], bestOf = null, stoppedEarly = null, note = null, residentName = id => id, shiftLabel = id => id, onAccept, onDiscard }) {
+export default function OptimizeCompareModal({ open, machineName, rows = [], diff, remainingErrors = [], bestOf = null, stoppedEarly = null, note = null, residentName = id => id, shiftLabel = id => id, residentOrder = undefined, shiftClass = undefined, onAccept, onDiscard }) {
   const dialogRef = useRef(null);
   const acceptRef = useRef(null);
   const onDiscardRef = useRef(onDiscard);
@@ -121,6 +193,8 @@ export default function OptimizeCompareModal({ open, machineName, rows = [], dif
               ))}
             </tbody>
           </table>
+
+          <ChangesGrid diff={d} residentOrder={residentOrder} residentName={residentName} shiftLabel={shiftLabel} shiftClass={shiftClass} />
 
           <CellList title="Removed" items={removed} render={cellRow} />
           <CellList title="Added" items={added} render={cellRow} />
