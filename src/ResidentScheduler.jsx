@@ -58,6 +58,7 @@ import { precheckRequest, summarizePrecheck } from './lib/solverPrecheck.js';
 import { buildSolverTestFile } from './lib/solverTestFile.js';
 import OptimizeCompareModal from './components/OptimizeCompareModal.jsx';
 import OptimizeScopeControls from './components/OptimizeScopeControls.jsx';
+import { normalizeFocus, focusConfig, focusOutcome } from './lib/optimizeFocus.js';
 import { normalizeScope, scopeBudgetSeconds, scopeLabel, scopeOutcome } from './lib/optimizeScope.js';
 import OptimizeProgressPanel from './components/OptimizeProgressPanel.jsx';
 import OptimizeStatusChip from './components/OptimizeStatusChip.jsx';
@@ -18271,6 +18272,7 @@ function ScheduleGrid({ liveSetup, onNavigateFix, updateAyData, setEmRoster, all
   // CURRENT grid to a solver machine as a background job (the long-solve job machinery below) and the
   // result is reviewed in OptimizeCompareModal before anything is applied.
   const [optimizeMenuOpen, setOptimizeMenuOpen] = useState(false);
+  const [optimizeFocus, setOptimizeFocus] = useState([]); // "Focus on" toggles for the next Optimize, per session only (owner 2026-12-02)
   const [optimizeScopeSel, setOptimizeScopeSel] = useState({ from: '', to: '', residentIds: [] }); // scoped Optimize selection, per session only
   const [optimizeBudget, setOptimizeBudget] = useState('auto'); // 'auto' | 5 | 10 | 15 | 30 (minutes) | 'leveloff' | 'long' (last two need host features)
   const [optimizeProbe, setOptimizeProbe] = useState(null);     // {pool:[{name,online,busy,defaultBudgetSeconds}], local:null|obj} while the menu is open
@@ -18499,21 +18501,26 @@ function ScheduleGrid({ liveSetup, onNavigateFix, updateAyData, setEmRoster, all
   // Optimize: submit the current grid to a solver machine (see generateViaSolverOrLocal's optimizeExisting branch).
   // `auto` (auto-Optimize after Generate, owner 2026-12-02) = { schedule }: the just-committed result, passed
   // explicitly because `block` has not re-rendered yet. Auto = Auto machine, 10 min, single machine, no scope.
-  async function requestOptimize(auto = null) {
+  // `again` ({ again: true, schedule, focus }, "Accept and optimize again"): like a menu press, but on the just-accepted
+  // grid (passed explicitly for the same reason) with the ticked focus; no scope.
+  async function requestOptimize(opts = null) {
+    const again = opts?.again === true;
+    const auto = opts && !again ? opts : null;
+    const focus = auto ? [] : normalizeFocus(again ? opts.focus : optimizeFocus);
     setOptimizeMenuOpen(false);
     if (longSolveJob?.jobId) { if (!auto) showToast('An optimize run is already in progress.', 'amber'); return; }
     if (!getBlockDates(block.startDate, block.endDate).length) { if (!auto) showToast('Set block dates first', 'red'); return; }
-    if (!auto && totalAssigned === 0) { showToast('Generate a schedule first, then Optimize can improve it.', 'amber'); return; }
+    if (!auto && !again && totalAssigned === 0) { showToast('Generate a schedule first, then Optimize can improve it.', 'amber'); return; }
     setLongSolveSubmitting(true);
     try {
-      const genBlock = auto ? { ...block, schedule: auto.schedule } : { ...block };
+      const genBlock = auto ? { ...block, schedule: auto.schedule } : again ? { ...block, schedule: opts.schedule } : { ...block };
       // Scoped polish: one machine only (no Best-of), short budget; unscoped = exactly as before.
-      const scope = auto ? null : optimizeScope;
+      const scope = (auto || again) ? null : optimizeScope;
       const target = auto ? 'cloud' : ((optimizeTarget === BEST_OF_TARGET && !canPickMachine) || (scope && optimizeTarget === BEST_OF_TARGET)) ? 'cloud' : optimizeTarget;
-      const r = await generateViaSolverOrLocal(genBlock, false, { optimizeExisting: true, target, budget: auto ? AUTO_OPTIMIZE_BUDGET_MINUTES : effectiveBudget, bestOfExtra: auto ? false : bestOfExtra, ...(scope ? { scope } : {}) });
+      const r = await generateViaSolverOrLocal(genBlock, false, { optimizeExisting: true, target, budget: auto ? AUTO_OPTIMIZE_BUDGET_MINUTES : effectiveBudget, bestOfExtra: auto ? false : bestOfExtra, ...(scope ? { scope } : {}), ...(focus.length ? { extraConfig: focusConfig(focus) } : {}) });
       if (!r) { showToast('Set block dates first', 'red'); return; }
       longSolveNotifiedRef.current = null;
-      setLongSolveJob({ jobId: r.jobId, startedAt: Date.now(), budgetSeconds: r.budgetSeconds, genBlock, optimize: true, ...(scope ? { scope } : {}), solverTargetUrl: r.solverTargetUrl, usingLocal: r.usingLocal, machineName: r.machineName, ...(r.jobs ? { jobs: r.jobs } : {}), canStop: r.canStop === true, autoStop: r.autoStop === true, longRun: r.longRun === true, live: r.live === true });
+      setLongSolveJob({ jobId: r.jobId, startedAt: Date.now(), budgetSeconds: r.budgetSeconds, genBlock, optimize: true, ...(scope ? { scope } : {}), ...(focus.length ? { focus } : {}), solverTargetUrl: r.solverTargetUrl, usingLocal: r.usingLocal, machineName: r.machineName, ...(r.jobs ? { jobs: r.jobs } : {}), canStop: r.canStop === true, autoStop: r.autoStop === true, longRun: r.longRun === true, live: r.live === true });
       setLongSolveStatus(null);
       for (const sk of (r.skipped || [])) showToast(`${sk.name} skipped: ${sk.reason}.`, 'amber');
       if (r.fallbackNote) showToast(r.fallbackNote, 'amber');
@@ -18581,7 +18588,16 @@ function ScheduleGrid({ liveSetup, onNavigateFix, updateAyData, setEmRoster, all
   function optimizeSummary(schedule, report, args) {
     const sc = scoreGenerationResult({ schedule, report }, args, normalizeRulePriority(appSettings?.rulePriority));
     const issues = validateAll(allResidents, schedule, args.block, eligOverrides, appSettings, dayRules, coverage, blocksHistory, ayConf);
+    let focusMetrics;
+    try {
+      const m = computeQualityMetrics({
+        ...buildQualityInput({ schedule, report, allResidents: args.allResidents, block: args.block, appSettings: args.appSettings, eligOverrides: args.eligOverrides, blocksHistory: args.blocksHistory, ayConf: args.ayConf }),
+        dates: getBlockDates(args.block.startDate, args.block.endDate), coverage: args.coverage,
+      });
+      focusMetrics = { varietyRunExcess: m.varietyRunExcess, nightSpread: m.nightSpread, weekendSpread: m.weekendSpread, holidaySpread: m.holidaySpread };
+    } catch { focusMetrics = undefined; }
     return {
+      focusMetrics,
       errors: sc.errorCount, blockingWarnings: sc.blockingWarnCount, quality: sc.qualityVector,
       belowMin: issues.filter(i => i.rule === 'coverageBelowMin').length,
       aboveMax: issues.filter(i => i.rule === 'coverageAboveMax').length,
@@ -18656,9 +18672,15 @@ function ScheduleGrid({ liveSetup, onNavigateFix, updateAyData, setEmRoster, all
       })();
       const cur = optimizeSummary(baseSchedule, win.solverRes.report, args);
       const opt = win.summary;
+      let tradeNote = null;
       if (!isStrictImprovement(cur, opt)) {
-        showToast('No improvement found — the current schedule is as good or better.', 'amber');
-        return;
+        const fo = job.focus?.length ? focusOutcome(cur, opt, job.focus) : null;
+        if (!fo?.offer) {
+          showToast('No improvement found — the current schedule is as good or better.', 'amber');
+          return;
+        }
+        const fmt = r => `${r.label} ${formatQualityValue(r.before)} → ${formatQualityValue(r.after)}`;
+        tradeNote = `Trade-off: ${fo.improved.map(fmt).join(', ')}${fo.worse.length ? `; worse: ${fo.worse.map(fmt).join(', ')}` : ''}`;
       }
       const vec = s => [s.errors, s.blockingWarnings, (s.belowMin || 0) + (s.aboveMax || 0)];
       setOptimizeCompare({
@@ -18671,7 +18693,7 @@ function ScheduleGrid({ liveSetup, onNavigateFix, updateAyData, setEmRoster, all
           return stoppedEarlyText(e?.json, per);
         })(),
         remainingErrors: opt.errorMessages,
-        note: scopeNote,
+        note: [tradeNote, scopeNote].filter(Boolean).join(' ') || null,
         schedule: win.optimized,
         ...(isBestOf ? { bestOf: { line: bestOfLine(pick), machines: pick.ranked.map((r, i) => ({ machine: r.machine, gapPct: r.gapPct, rank: i, vector: vec(r.result.summary) })) } } : {}),
       });
@@ -18705,12 +18727,13 @@ function ScheduleGrid({ liveSetup, onNavigateFix, updateAyData, setEmRoster, all
     }
   }
 
-  function acceptOptimize() {
+  function acceptOptimize(thenOptimize = false) {
     if (!optimizeCompare) return;
     const sched = optimizeCompare.schedule;
     setOptimizeCompare(null);
     updateBlockTracked(b => ({ ...b, schedule: sched, lastGenerated: buildLastGenerated({ schedule: sched, engine: 'optimize' }), generatedWithGaps: gapStampNow(), issueAcks: {} }), null, { kind: 'generate', note: 'optimize' });
     showToast('Optimized schedule applied', 'green');
+    if (thenOptimize === true) requestOptimize({ again: true, schedule: sched, focus: optimizeFocus });
   }
 
   function confirmLongSolveReview() {
@@ -19478,7 +19501,7 @@ function ScheduleGrid({ liveSetup, onNavigateFix, updateAyData, setEmRoster, all
         const accessToken = AUTH_ENABLED ? await getAccessTokenBounded().catch(() => null) : null;
         const settled = await Promise.all(sel.machines.map(async (m, i) => {
           try {
-            const payload = buildSolverPayload({ ...baseArgs, block: genBlock, optimizeExisting: true, config: { maxTimeSeconds: budgetSec, randomSeed: bestOfSeed(i), ...plan.config } });
+            const payload = buildSolverPayload({ ...baseArgs, block: genBlock, optimizeExisting: true, config: { maxTimeSeconds: budgetSec, randomSeed: bestOfSeed(i), ...plan.config, ...(opts.extraConfig || {}) } });
             const { jobId } = await submitSolveJob(payload, { accessToken, url: m.url });
             return { jobId, url: m.url, name: m.name };
           } catch (e) { return { failed: { name: m.name, reason: `could not start (${e.message})` } }; }
@@ -20092,7 +20115,7 @@ function ScheduleGrid({ liveSetup, onNavigateFix, updateAyData, setEmRoster, all
             disabledReason={appSettings.useSolverService === false ? 'The optimizer service is turned off in Settings.'
               : longSolveJob?.jobId ? 'An optimize run is already in progress.'
               : totalAssigned === 0 ? 'Generate a schedule first.' : ''}
-            running={longSolveSubmitting} onOptimize={() => requestOptimize()} bestOf={bestOfMenu}
+            running={longSolveSubmitting} onOptimize={() => requestOptimize()} focus={optimizeFocus} onFocusChange={setOptimizeFocus} bestOf={bestOfMenu}
             scopeNote={optimizeScope ? scopeLabel(optimizeScope) : ''}
             scopeSlot={appSettings.useSolverService === false ? null : <OptimizeScopeControls value={optimizeScopeSel} onChange={setOptimizeScopeSel} block={block} residents={optimizeScopeResidents}/>}/>
         </div>, genSlots.menu)}
@@ -20459,7 +20482,7 @@ function ScheduleGrid({ liveSetup, onNavigateFix, updateAyData, setEmRoster, all
         residentName={rid => { const r = allResidents.find(x => x.id === rid); return r ? `${r.lastName}, ${r.firstName}` : rid; }}
         shiftLabel={sid => SHIFT_LABEL_BY_ID[sid] || sid}
         residentOrder={allResidents.map(r => r.id)} shiftClass={sid => SHIFT_MAP[sid]?.chip || ''}
-        onAccept={acceptOptimize} onDiscard={() => setOptimizeCompare(null)}/>
+        focus={optimizeFocus} onFocusChange={setOptimizeFocus} onAccept={() => acceptOptimize()} onAcceptAndOptimize={() => acceptOptimize(true)} onDiscard={() => setOptimizeCompare(null)}/>
       {/* Long solve "Review in a playground" — reviewLongSolve() already confirmed the solver result
           beats the local one (pickEngineResult) before opening this; this step only names the new
           playground. Creating it (onCreatePlaygroundFromSolve) never touches the real schedule —

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'; // React in scope for the classic JSX runtime under vitest
+import OptimizeFocusChips from './OptimizeFocusChips.jsx';
 import { formatQualityValue, changesGridModel, QUALITY_HELP, SCORE_READING_GUIDE, fairnessBreakdown } from '../lib/optimizeFlow.js';
 
 // Before/after compare for "Optimize on a solver machine". Presentational only: the parent computes
@@ -105,7 +106,7 @@ function CellList({ title, items, render, defaultOpen = false }) {
   );
 }
 
-export default function OptimizeCompareModal({ open, machineName, rows = [], diff, remainingErrors = [], bestOf = null, stoppedEarly = null, note = null, residentName = id => id, shiftLabel = id => id, residentOrder = undefined, shiftClass = undefined, onAccept, onDiscard }) {
+export default function OptimizeCompareModal({ open, machineName, rows = [], diff, remainingErrors = [], bestOf = null, stoppedEarly = null, note = null, residentName = id => id, shiftLabel = id => id, residentOrder = undefined, shiftClass = undefined, focus = null, onFocusChange = undefined, onAccept, onAcceptAndOptimize = undefined, onDiscard }) {
   const [openHelp, setOpenHelp] = useState({});
   const [guideOpen, setGuideOpen] = useState(false);
   const dialogRef = useRef(null);
@@ -250,13 +251,21 @@ export default function OptimizeCompareModal({ open, machineName, rows = [], dif
             </div>
           )}
         </div>
-        <div className="flex justify-end gap-2 px-5 py-3 border-t border-gray-200 shrink-0">
+        <div className="px-5 py-3 border-t border-gray-200 shrink-0">
+        {onFocusChange && <div className="mb-3 -mt-1"><OptimizeFocusChips focus={focus || []} onChange={onFocusChange} compact/></div>}
+        <div className="flex flex-wrap justify-end gap-2">
           <button type="button" onClick={() => onDiscard?.()}
             className="px-4 py-2 text-sm rounded-lg border border-gray-300 text-gray-700 hover:bg-gray-50 min-h-[44px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
             style={{ outlineColor: 'var(--signal)' }}>Discard</button>
           <button type="button" ref={acceptRef} onClick={() => onAccept?.()}
             className="px-4 py-2 text-sm rounded-lg bg-blue-600 text-white hover:bg-blue-700 min-h-[44px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
             style={{ outlineColor: 'var(--signal)' }}>Accept</button>
+          {onAcceptAndOptimize && (
+            <button type="button" onClick={() => onAcceptAndOptimize()} data-testid="accept-and-optimize"
+              className="px-4 py-2 text-sm rounded-lg border border-blue-600 text-blue-700 hover:bg-blue-50 min-h-[44px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+              style={{ outlineColor: 'var(--signal)' }}>Accept and optimize again</button>
+          )}
+        </div>
         </div>
       </div>
     </div>
