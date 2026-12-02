@@ -47,7 +47,7 @@ import RunLocationPanel from './RunLocationPanel.jsx';
 import { SOLVER_ENABLED, getCachedRunner, solveRemote, LOCAL_SOLVER_URL, checkLocalSolverHealth, markSolverJobsDurable, probeSolverJobsMode, normalizeSolverTarget, shouldPolishLocal } from './lib/solverClient.js';
 import { SOLVER_POOL_ENABLED, canPickSolverMachine, getSolverPool, isRemoteTarget, poolTargetName, pickSolverTarget, probePool, probeSolverHealth, selectBestOfMachines, bestOfCandidates } from './lib/solverPool.js';
 import { DEFAULT_SOLVE_MAX_TIME_SECONDS, DEEP_SOLVE_MAX_TIME_SECONDS, solverBudgetSeconds, solverTimeoutMs, backendFor, backendLabel, buildEngineComparison, qualityVectorLabels, restSlotCount } from './lib/solverBudget.js';
-import { diffSchedules as diffOptimizeCells, formatQualityValue, compareQuality, isStrictImprovement, budgetSeconds as optimizeBudgetSeconds, lockedCellsForOptimize, pickBestOfMachines, bestOfLine, bestOfSeed, aggregateBestOfJobs, BEST_OF_TARGET, optimizeRunPlan, targetFeatures, capsFromFeatures, budgetAvailable, stoppedEarlyText, commonFeatures } from './lib/optimizeFlow.js';
+import { diffSchedules as diffOptimizeCells, formatQualityValue, compareQuality, isStrictImprovement, budgetSeconds as optimizeBudgetSeconds, lockedCellsForOptimize, pickBestOfMachines, bestOfLine, bestOfSeed, aggregateBestOfJobs, BEST_OF_TARGET, optimizeRunPlan, targetFeatures, capsFromFeatures, budgetAvailable, stoppedEarlyText, commonFeatures, shouldAutoOptimize, AUTO_OPTIMIZE_BUDGET_MINUTES, autoOptimizeSkipToast } from './lib/optimizeFlow.js';
 import { appendSample, describeTrend, shouldAutoStop, bestOfProgress, incumbentToSchedule, summarizeLive, liveComparison, shouldRecomputeLive, incumbentKey } from './lib/optimizeLive.js';
 import OptimizeMenuSection from './components/OptimizeMenuSection.jsx';
 import OptimizePrecheckLine from './components/OptimizePrecheckLine.jsx';
@@ -17946,8 +17946,8 @@ const runLabel = (backend, name) => (name && name !== 'Cloud' && backend !== 'lo
 
 // ─── ENGINE PICKER ──────────────────────────────────────────────────────────────────────────────
 // One segmented control, rendered in TWO places (the Schedule tab's Generate toolbar and Settings →
-// Optimizer): 'builtin' (local JS generator only) | 'cloud' = Auto (this computer if its solver is
-// running and idle, else the first idle pool machine) | 'local' (solver on THIS computer, with a
+// Optimizer): 'builtin' (local JS generator only) | 'cloud' = Auto (the first idle pool machine in pool
+// order, else this computer if its solver is running) | 'local' (solver on THIS computer, with a
 // live status dot) | 'pool:<name>' (manual machine, picker accounts only via `canPick`). The
 // value is the device-local res_solver_target (never synced); `solverAllowed` is the synced
 // "Use optimizer service" kill switch, which disables the two solver choices.
@@ -17975,7 +17975,7 @@ function EnginePicker({ value, onChange, solverAllowed, compact = false, canPick
   const localTip = localStatus === undefined ? 'checking…' : localStatus ? `running · OR-Tools ${localStatus.ortools} · ${localStatus.cpus} core${localStatus.cpus === 1 ? '' : 's'}` : `not running at ${LOCAL_SOLVER_URL}`;
   const options = [
     { v: 'builtin', l: 'Built-in', d: 'Local JS generator, no optimizer', disabled: false },
-    { v: 'cloud', l: 'Auto', d: anyRemote ? 'This computer if its optimizer is running and idle, else the first idle optimizer machine' : 'Not configured in this build', disabled: !anyRemote || !solverAllowed },
+    { v: 'cloud', l: 'Auto', d: anyRemote ? 'The first idle optimizer machine in the configured order, else this computer if its optimizer is running' : 'Not configured in this build', disabled: !anyRemote || !solverAllowed },
     { v: 'local', l: 'This computer', d: `Faster, must be running (${localTip})`, disabled: !solverAllowed, dot: localDot },
   ];
   if (canPick && SOLVER_POOL_ENABLED) {
@@ -18486,21 +18486,23 @@ function ScheduleGrid({ liveSetup, onNavigateFix, allResidents, block, updateBlo
   }
 
   // Optimize: submit the current grid to a solver machine (see generateViaSolverOrLocal's optimizeExisting branch).
-  async function requestOptimize() {
+  // `auto` (auto-Optimize after Generate, owner 2026-12-02) = { schedule }: the just-committed result, passed
+  // explicitly because `block` has not re-rendered yet. Auto = Auto machine, 10 min, single machine, no scope.
+  async function requestOptimize(auto = null) {
     setOptimizeMenuOpen(false);
-    if (longSolveJob?.jobId) { showToast('An optimize run is already in progress.', 'amber'); return; }
-    if (!getBlockDates(block.startDate, block.endDate).length) { showToast('Set block dates first', 'red'); return; }
-    if (totalAssigned === 0) { showToast('Generate a schedule first, then Optimize can improve it.', 'amber'); return; }
+    if (longSolveJob?.jobId) { if (!auto) showToast('An optimize run is already in progress.', 'amber'); return; }
+    if (!getBlockDates(block.startDate, block.endDate).length) { if (!auto) showToast('Set block dates first', 'red'); return; }
+    if (!auto && totalAssigned === 0) { showToast('Generate a schedule first, then Optimize can improve it.', 'amber'); return; }
     setLongSolveSubmitting(true);
     try {
-      const genBlock = { ...block };
+      const genBlock = auto ? { ...block, schedule: auto.schedule } : { ...block };
       // Scoped polish: one machine only (no Best-of), short budget; unscoped = exactly as before.
-      const scope = optimizeScope;
-      const target = ((optimizeTarget === BEST_OF_TARGET && !canPickMachine) || (scope && optimizeTarget === BEST_OF_TARGET)) ? 'cloud' : optimizeTarget;
-      const r = await generateViaSolverOrLocal(genBlock, false, { optimizeExisting: true, target, budget: effectiveBudget, bestOfExtra, ...(scope ? { scope } : {}) });
+      const scope = auto ? null : optimizeScope;
+      const target = auto ? 'cloud' : ((optimizeTarget === BEST_OF_TARGET && !canPickMachine) || (scope && optimizeTarget === BEST_OF_TARGET)) ? 'cloud' : optimizeTarget;
+      const r = await generateViaSolverOrLocal(genBlock, false, { optimizeExisting: true, target, budget: auto ? AUTO_OPTIMIZE_BUDGET_MINUTES : effectiveBudget, bestOfExtra: auto ? false : bestOfExtra, ...(scope ? { scope } : {}) });
       if (!r) { showToast('Set block dates first', 'red'); return; }
       longSolveNotifiedRef.current = null;
-      setLongSolveJob({ jobId: r.jobId, startedAt: Date.now(), budgetSeconds: r.budgetSeconds, genBlock, optimize: true, ...(optimizeScope ? { scope: optimizeScope } : {}), solverTargetUrl: r.solverTargetUrl, usingLocal: r.usingLocal, machineName: r.machineName, ...(r.jobs ? { jobs: r.jobs } : {}), canStop: r.canStop === true, autoStop: r.autoStop === true, longRun: r.longRun === true, live: r.live === true });
+      setLongSolveJob({ jobId: r.jobId, startedAt: Date.now(), budgetSeconds: r.budgetSeconds, genBlock, optimize: true, ...(scope ? { scope } : {}), solverTargetUrl: r.solverTargetUrl, usingLocal: r.usingLocal, machineName: r.machineName, ...(r.jobs ? { jobs: r.jobs } : {}), canStop: r.canStop === true, autoStop: r.autoStop === true, longRun: r.longRun === true, live: r.live === true });
       setLongSolveStatus(null);
       for (const sk of (r.skipped || [])) showToast(`${sk.name} skipped: ${sk.reason}.`, 'amber');
       if (r.fallbackNote) showToast(r.fallbackNote, 'amber');
@@ -18508,7 +18510,8 @@ function ScheduleGrid({ liveSetup, onNavigateFix, allResidents, block, updateBlo
       if (r.longRun) showToast('Long polish started: it can take up to 2 hours and is meant to be left running, for example overnight. It keeps running on the solver machine. Open the Schedule tab on this device later and the result will be waiting for you (kept 24 hours).', 'green');
       else showToast(`Optimizing on ${r.usingLocal ? 'this computer' : (r.machineName || 'the cloud optimizer')} (~${Math.round(r.budgetSeconds / 60)} min) - only locked cells are pinned. Keep working; review the result when it finishes.`, 'green');
     } catch (e) {
-      showToast(`Could not start Optimize: ${e.message}`, 'red');
+      if (auto) showToast(autoOptimizeSkipToast(e?.message), 'amber');
+      else showToast(`Could not start Optimize: ${e.message}`, 'red');
     } finally {
       setLongSolveSubmitting(false);
     }
@@ -19422,7 +19425,7 @@ function ScheduleGrid({ liveSetup, onNavigateFix, allResidents, block, updateBlo
   function requestGenerate(deepSolve = false) {
     const readiness = checkGenerateReadiness({ allResidents, block, dayRules, ayConf, eligOverrides, appSettings, coverage, blocksHistory, mode: 'fill', pendingByResident });
     if (readiness.blockingGapCount > 0 || readiness.keptViolations.fixable.length || readiness.keptViolations.locked.length) setConfirmGenerate({ ...readiness, deepSolve });
-    else runGenerate(false, undefined, deepSolve);
+    else runGenerate(false, undefined, deepSolve, 'generate');
   }
 
   // The ONE solver-vs-local decision point (flow split, 2026-11-22):
@@ -19508,12 +19511,15 @@ function ScheduleGrid({ liveSetup, onNavigateFix, allResidents, block, updateBlo
   // immediately generate off of it in the same handler, without waiting a render for `block` (a
   // prop) to catch up — reading `block.schedule` here would otherwise still see the pre-clear
   // cells until the next render.
-  async function runGenerate(clearFirst, overrideSchedule, deepSolve = false) {
+  // `autoTrigger` ('generate' | 'clearRegenerate'): only the two header entry points pass it; it starts the
+  // auto-Optimize (shouldAutoOptimize) once the result is committed. Every other caller leaves it undefined.
+  async function runGenerate(clearFirst, overrideSchedule, deepSolve = false, autoTrigger = undefined) {
     if (generatingRef.current) return;
     generatingRef.current = true;
     setConfirmRegen(false);
     setConfirmGenerate(null);
     startGenProgress('Preparing…');
+    let autoResult = null;
     try {
       // Clear & Regenerate: buildSolverPayload has no clearFirst of its own (see
       // generateViaSolverOrLocal's header comment) — an emptied schedule here makes its `locked[]`
@@ -19543,9 +19549,14 @@ function ScheduleGrid({ liveSetup, onNavigateFix, allResidents, block, updateBlo
       if (rc > 0) msg += ` (${rc} shift${rc !== 1 ? 's' : ''} filled with <24h post-night rest — reorder Soft Rule Priority to change this)`;
       if (res.engineLabel) msg += ` — Engine: ${res.engineLabel}`;
       showToast(msg, (res.relaxed || res.engineUsed === 'fallback' || res.engineUsed === 'skipped-overrides' || res.engineUsed === 'local-better' || rc > 0) ? 'amber' : (u === 0 ? 'green' : 'amber'));
+      autoResult = { schedule: res.schedule };
     } finally {
       generatingRef.current = false;
       stopGenProgress();
+    }
+    // Auto-Optimize after Generate (owner 2026-12-02): the schedule is committed above; hand it over explicitly.
+    if (autoResult && shouldAutoOptimize({ trigger: autoTrigger, appSettings, target: solverRunTarget, result: autoResult, inProgress: !!longSolveJob?.jobId || longSolveSubmitting }).run) {
+      requestOptimize(autoResult);
     }
   }
 
@@ -19946,7 +19957,7 @@ function ScheduleGrid({ liveSetup, onNavigateFix, allResidents, block, updateBlo
         onCancel: () => setConfirmGenerate(null),
         primaryLabel: 'Generate Anyway',
         primaryVariant: 'primary',
-        onPrimary: () => runGenerate(false, undefined, confirmGenerate.deepSolve),
+        onPrimary: () => runGenerate(false, undefined, confirmGenerate.deepSolve, 'generate'),
       }
     : confirmRegen
     ? {
@@ -19960,7 +19971,7 @@ function ScheduleGrid({ liveSetup, onNavigateFix, allResidents, block, updateBlo
         onCancel: () => setConfirmRegen(false),
         primaryLabel: 'Clear & Regenerate',
         primaryVariant: 'danger',
-        onPrimary: () => runGenerate(true),
+        onPrimary: () => runGenerate(true, undefined, false, 'clearRegenerate'),
       }
     : confirmPartialRegen
     ? {
@@ -20060,7 +20071,7 @@ function ScheduleGrid({ liveSetup, onNavigateFix, allResidents, block, updateBlo
             disabledReason={appSettings.useSolverService === false ? 'The optimizer service is turned off in Settings.'
               : longSolveJob?.jobId ? 'An optimize run is already in progress.'
               : totalAssigned === 0 ? 'Generate a schedule first.' : ''}
-            running={longSolveSubmitting} onOptimize={requestOptimize} bestOf={bestOfMenu}
+            running={longSolveSubmitting} onOptimize={() => requestOptimize()} bestOf={bestOfMenu}
             scopeNote={optimizeScope ? scopeLabel(optimizeScope) : ''}
             scopeSlot={appSettings.useSolverService === false ? null : <OptimizeScopeControls value={optimizeScopeSel} onChange={setOptimizeScopeSel} block={block} residents={optimizeScopeResidents}/>}/>
         </div>, genSlots.menu)}
@@ -24399,7 +24410,7 @@ function SettingsTab({ block, updateBlock, onBlockReset, appSettings, setAppSett
               or run-local.sh on this machine. */}
           <div>
             <label className="block text-xs font-semibold text-gray-700 mb-1">Default machine for Optimize</label>
-            <p className="text-xs text-gray-400 mb-2">Generate always uses the built-in engine; this picks where <strong>Optimize</strong> (Schedule tab, Optimize menu) runs by default. Auto picks this computer's optimizer when it's running and idle, otherwise the first idle optimizer machine. This computer uses a copy of the optimizer running locally on this machine — much faster on a multi-core laptop, but only while you've started it here and only for this device (this choice is not synced to other admins).</p>
+            <p className="text-xs text-gray-400 mb-2">Generate always uses the built-in engine; this picks where <strong>Optimize</strong> (Schedule tab, Optimize menu) runs by default. Auto picks the first idle optimizer machine in the configured order, and this computer's optimizer only when none is free. This computer uses a copy of the optimizer running locally on this machine — much faster on a multi-core laptop, but only while you've started it here and only for this device (this choice is not synced to other admins).</p>
             <EnginePicker value={solverRunTarget} onChange={setSolverRunTarget} solverAllowed={appSettings.useSolverService !== false} canPick={canPickSolverMachine(viewer?.email)}/>
             {solverRunTarget === 'local' && (
               <p className="text-xs mt-2">

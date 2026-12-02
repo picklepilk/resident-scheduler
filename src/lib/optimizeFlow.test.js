@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatQualityValue, diffSchedules, compareQuality, isStrictImprovement, pickFewestChanges, optimizeBudgetOptions, budgetSeconds, lockedCellsForOptimize, crossoverPayload, changesGridModel } from './optimizeFlow.js';
+import { formatQualityValue, diffSchedules, compareQuality, isStrictImprovement, pickFewestChanges, optimizeBudgetOptions, budgetSeconds, lockedCellsForOptimize, crossoverPayload, changesGridModel, shouldAutoOptimize, AUTO_OPTIMIZE_BUDGET_MINUTES, autoOptimizeSkipToast, AUTO_OPTIMIZE_NO_MACHINE_TOAST } from './optimizeFlow.js';
 
 const S = (e, w, lo, hi, q = []) => ({ errors: e, blockingWarnings: w, belowMin: lo, aboveMax: hi, quality: q });
 
@@ -207,5 +207,40 @@ describe('changesGridModel', () => {
     for (const bad of [null, undefined, {}, { added: 'x', removed: [null, 3, {}], changed: {} }]) {
       expect(changesGridModel(bad)).toEqual({ residentIds: [], dates: [], cells: {}, changeCount: 0 });
     }
+  });
+});
+
+describe('shouldAutoOptimize', () => {
+  const base = { trigger: 'generate', appSettings: {}, target: 'cloud', result: { schedule: { r1: { '2026-07-01': 'POD-D' } } }, inProgress: false };
+  it('runs for Generate and Clear & Regenerate', () => {
+    expect(shouldAutoOptimize(base)).toEqual({ run: true, reason: null });
+    expect(shouldAutoOptimize({ ...base, trigger: 'clearRegenerate' }).run).toBe(true);
+    expect(shouldAutoOptimize({ ...base, target: 'pool:Mac' }).run).toBe(true);
+  });
+  it('never runs for other triggers', () => {
+    for (const trigger of ['regenerateRange', 'regenerateUnlocked', 'fixViolations', 'clearViolators', 'playground', undefined])
+      expect(shouldAutoOptimize({ ...base, trigger })).toEqual({ run: false, reason: 'trigger' });
+  });
+  it('skips when service off, builtin target, run in progress, or empty/missing result', () => {
+    expect(shouldAutoOptimize({ ...base, appSettings: { useSolverService: false } }).reason).toBe('service-off');
+    expect(shouldAutoOptimize({ ...base, target: 'builtin' }).reason).toBe('builtin');
+    expect(shouldAutoOptimize({ ...base, inProgress: true }).reason).toBe('in-progress');
+    expect(shouldAutoOptimize({ ...base, result: null }).reason).toBe('no-result');
+    expect(shouldAutoOptimize({ ...base, result: { schedule: {} } }).reason).toBe('no-result');
+    expect(shouldAutoOptimize({ ...base, result: { schedule: { r1: { d: '' } } } }).reason).toBe('no-result');
+  });
+  it('budget is 10 minutes', () => {
+    expect(AUTO_OPTIMIZE_BUDGET_MINUTES).toBe(10);
+    expect(budgetSeconds(AUTO_OPTIMIZE_BUDGET_MINUTES, 300)).toBe(600);
+  });
+});
+
+describe('autoOptimizeSkipToast', () => {
+  it('names the real reason', () => {
+    expect(autoOptimizeSkipToast('Every optimizer machine is offline or busy.')).toBe('Optimize skipped: every optimizer machine is offline or busy.');
+  });
+  it('falls back to the generic line', () => {
+    expect(autoOptimizeSkipToast('')).toBe(AUTO_OPTIMIZE_NO_MACHINE_TOAST);
+    expect(autoOptimizeSkipToast(undefined)).toBe(AUTO_OPTIMIZE_NO_MACHINE_TOAST);
   });
 });
