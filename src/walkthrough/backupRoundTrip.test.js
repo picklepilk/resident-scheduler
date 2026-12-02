@@ -199,7 +199,19 @@ describe('JSON backup export/import', () => {
     for (const k of LS_KEYS) expect(ls(k)).toBe(snap[k]);
   });
 
-  // KNOWN GAP (reported, not fixed): importData copies values by key presence only; wrong-typed values
-  // (e.g. res_em_roster as a string) are written verbatim, relying on downstream guards after reload.
-  it.todo('rejects or sanitizes wrong-typed values for known keys at import time');
+  it('skips wrong-typed known keys (local value kept), imports the rest, and says which were skipped', async () => {
+    const before = ls('res_em_roster');
+    const settings = { jeopardyLog: JLOG, marker: 'imported' };
+    await importText(JSON.stringify({ data: { res_em_roster: 'not a list', res_app_settings: settings } }));
+    expect(ls('res_em_roster')).toBe(before);
+    expect(JSON.parse(ls('res_app_settings'))).toEqual(settings);
+    expect(container.textContent).toContain('Skipped 1 item with an unexpected format: EM roster');
+  });
+
+  it('rejects the backup when every known key has the wrong type', async () => {
+    const snap = Object.fromEntries(LS_KEYS.map(k => [k, ls(k)]));
+    await importText(JSON.stringify({ data: { res_em_roster: 'x', res_current_block: [1], res_app_settings: 7 } }));
+    for (const k of LS_KEYS) expect(ls(k)).toBe(snap[k]);
+    expect(container.textContent).toContain('Backup not imported');
+  });
 });

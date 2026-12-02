@@ -129,6 +129,7 @@ import { buildAyLedger, flagLedgerRows, DEFAULT_BEHIND_TARGET_THRESHOLD } from '
 import { snapshotsEqual } from './lib/snapshotCompare.js';
 import { rankedBelowCoverage, RANKED_SOFT_RULE_ISSUES } from './lib/rulePriorityRanking.js';
 import { optionalSweepPredicates } from './lib/optionalPriority.js';
+import { validateBackupValue, BACKUP_KEY_LABELS } from './lib/backupShape.js';
 import { buildFeedbackRow, myFeedbackPath, FEEDBACK_MESSAGE_MAX } from './lib/feedback.js';
 import WalkthroughRoot from './walkthrough/WalkthroughRoot';
 import { useWalkthroughContext } from './walkthrough/Walkthrough';
@@ -24273,10 +24274,20 @@ function SettingsTab({ block, updateBlock, onBlockReset, appSettings, setAppSett
         // Build a clean, sync-safe object from LS_BACKUP_KEYS only — this excludes res_dark_mode
         // and any other stray keys in the file from ever reaching the shared cloud document.
         const clean = {};
+        // Known keys with a wrong top-level type are skipped (local value kept), never written verbatim.
+        const skipped = [];
         for (const k of LS_BACKUP_KEYS) {
-          if (d[k] !== undefined && d[k] !== null) clean[k] = d[k];
+          if (d[k] === undefined || d[k] === null) continue;
+          if (validateBackupValue(k, d[k]).ok) clean[k] = d[k];
+          else skipped.push(BACKUP_KEY_LABELS[k] || k);
         }
-        if (Object.keys(clean).length === 0) { showToast('No recognizable data found in that file', 'red'); return; }
+        if (Object.keys(clean).length === 0) {
+          showToast(skipped.length
+            ? `Backup not imported: ${skipped.length} item${skipped.length === 1 ? '' : 's'} had an unexpected format (${skipped.join(', ')})`
+            : 'No recognizable data found in that file', 'red');
+          return;
+        }
+        if (skipped.length) showToast(`Skipped ${skipped.length} item${skipped.length === 1 ? '' : 's'} with an unexpected format: ${skipped.join(', ')}`, 'amber');
         if (SUPABASE_ENABLED) {
           // Cloud is the gate: push FIRST, and only commit locally + reload if it succeeds. If we
           // wrote localStorage first and the push failed, the reload's overlay would fetch the
@@ -24305,7 +24316,9 @@ function SettingsTab({ block, updateBlock, onBlockReset, appSettings, setAppSett
         }
         clearPending(RES_STATE_ROW_ID); // cloud now holds the import; no unconfirmed edits remain
         writeBackupToLocalStorage(clean);
-        window.location.reload();
+        // Give the chief time to read the "Skipped ..." toast before the reload clears it.
+        if (skipped.length) setTimeout(() => window.location.reload(), 3500);
+        else window.location.reload();
       } catch {
         showToast('Could not read backup file — is it a valid export?', 'red');
       }
