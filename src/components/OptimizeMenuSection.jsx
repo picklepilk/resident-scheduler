@@ -1,4 +1,5 @@
 import React from 'react'; // classic JSX runtime under vitest (no react plugin there)
+import OptimizeFocusChips from './OptimizeFocusChips.jsx';
 import { optimizeBudgetOptions, optimizeButtonLabel, BUDGET_LEVEL_OFF, BUDGET_LONG } from '../lib/optimizeFlow.js';
 
 // Generate-menu section. Props only, no fetching.
@@ -6,9 +7,10 @@ import { optimizeBudgetOptions, optimizeButtonLabel, BUDGET_LEVEL_OFF, BUDGET_LO
 // budget: 'auto' | 5 | 10 | 15 | 30 | 'leveloff' | 'long' (the last two only when caps lists them);
 // caps: { stop, longRun } what the chosen machine's /health `features` offer (absent = {} = old menu); budgetMinutes: number shown in the button (resolved by parent);
 // bestOf: null | { label, extraName, extraChecked, onExtraChange } adds the "Best of" machine option (+ optional third-machine tick-box);
+// focus / onFocusChange: optional "Focus on" chips (array of OPTIMIZE_FOCUS ids); chips render only with onFocusChange.
 // scopeSlot: optional node (scope controls) above the button; scopeNote: short text under it when a scope is chosen.
 // disabledReason: string shown under the controls and disables the button; running: bool.
-export default function OptimizeMenuSection({ machines = [], machine = 'auto', onMachineChange, budget = 'auto', onBudgetChange, budgetMinutes, disabledReason = '', running = false, onOptimize, bestOf = null, caps = {}, scopeSlot = null, scopeNote = '' }) {
+export default function OptimizeMenuSection({ machines = [], machine = 'auto', onMachineChange, budget = 'auto', onBudgetChange, budgetMinutes, disabledReason = '', running = false, onOptimize, bestOf = null, caps = {}, scopeSlot = null, scopeNote = '', focus = null, onFocusChange }) {
   const disabled = running || !!disabledReason;
   const mins = budgetMinutes != null ? budgetMinutes : (budget === 'auto' ? 5 : budget);
   const shownBudget = (budget === BUDGET_LEVEL_OFF && !caps.stop) || (budget === BUDGET_LONG && !caps.longRun) ? 'auto' : budget;
@@ -54,6 +56,7 @@ export default function OptimizeMenuSection({ machines = [], machine = 'auto', o
       )}
       {disabledReason && <p className="mt-2 text-xs text-gray-500" role="status">{disabledReason}</p>}
       {scopeSlot}
+      {onFocusChange && <OptimizeFocusChips focus={focus || []} onChange={onFocusChange} disabled={running} compact/>}
       <button type="button" onClick={() => onOptimize?.()} disabled={disabled}
         className="mt-2 w-full px-3 py-2 text-sm rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed min-h-[44px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
         style={{ outlineColor: 'var(--signal)' }}>
