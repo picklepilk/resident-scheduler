@@ -49,6 +49,7 @@ import { SOLVER_POOL_ENABLED, canPickSolverMachine, getSolverPool, isRemoteTarge
 import { DEFAULT_SOLVE_MAX_TIME_SECONDS, DEEP_SOLVE_MAX_TIME_SECONDS, solverBudgetSeconds, solverTimeoutMs, backendFor, backendLabel, buildEngineComparison, qualityVectorLabels, restSlotCount } from './lib/solverBudget.js';
 import { diffSchedules as diffOptimizeCells, formatQualityValue, compareQuality, isStrictImprovement, budgetSeconds as optimizeBudgetSeconds, lockedCellsForOptimize, pickBestOfMachines, bestOfLine, bestOfSeed, aggregateBestOfJobs, BEST_OF_TARGET, optimizeRunPlan, targetFeatures, capsFromFeatures, budgetAvailable, stoppedEarlyText, commonFeatures, shouldAutoOptimize, AUTO_OPTIMIZE_BUDGET_MINUTES, autoOptimizeSkipToast } from './lib/optimizeFlow.js';
 import { appendSample, describeTrend, shouldAutoStop, bestOfProgress, incumbentToSchedule, summarizeLive, liveComparison, shouldRecomputeLive, incumbentKey } from './lib/optimizeLive.js';
+import AreaCoverageMap from './components/AreaCoverageMap.jsx';
 import OptimizeMenuSection from './components/OptimizeMenuSection.jsx';
 import OptimizePrecheckLine from './components/OptimizePrecheckLine.jsx';
 import { precheckRequest, summarizePrecheck } from './lib/solverPrecheck.js';
@@ -482,7 +483,7 @@ const VACATION_BLOCK_TYPES = new Set(['EM_RES_VAC', 'EM_VAC']);
 // Per-date coverage counts vs configured min/max, computed from the FULL schedule (never
 // category-filtered rows) — shared by the grid's coverage footer (ScheduleGrid) and the
 // Dashboard stat tiles (DashboardTab) so both read the same numbers.
-function computeCoverageByDate(dates, sched, coverage, allResidents, ayConf) {
+export function computeCoverageByDate(dates, sched, coverage, allResidents, ayConf) {
   const m = {};
   for (const ds of dates) {
     const dow = parseDate(ds).getDay();
@@ -20266,6 +20267,9 @@ function ScheduleGrid({ liveSetup, onNavigateFix, allResidents, block, updateBlo
           </button>
         )}
       </div>
+
+      {/* Area coverage map: live per-area/day/band heat-map of the CURRENT grid (never catFilter-ed). */}
+      <AreaCoverageMap dates={dates} schedule={sched} coverage={coverage} ayConf={ayConf} residents={allResidents}/>
 
       {/* Calendar-view-only mode switch: Week (original continuous-week grid) / Month (one calendar
           month per page) / By Resident (same month grid, one resident at a time). */}
