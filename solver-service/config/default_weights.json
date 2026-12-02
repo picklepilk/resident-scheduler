@@ -27,7 +27,7 @@
   "seniorTruePrimary": { "perUnit": 600 },
   "dowPreference": { "scale": 1 },
   "areaSpread": { "perUnit": 100 },
-  "varietyRun": { "perUnit": 150 },
+  "varietyRun": { "perUnit": 500 },
   "pairStack": { "perUnit": 50 },
   "shortNightStint": { "perUnit": 60 },
   "podThirdBodyCore": { "perUnit": 6000 },

@@ -916,13 +916,14 @@ def _add_area_spread_term(model, payload: Payload, store: VarStore, group: TermG
 
 # ---- rule 37d: shift variety (2026-11-22) ----
 #
-# Mirrors src/lib/variety.js (JS FAIRNESS_AXIS_WEIGHTS varietyRunExcess 3 / pairStackExcess 1; x50 scale ->
-# `varietyRun.perUnit` 150, `pairStack.perUnit` 50). Both terms are no-ops unless the payload sends
+# Mirrors src/lib/variety.js (JS FAIRNESS_AXIS_WEIGHTS varietyRunExcess 10 / pairStackExcess 1; x50 scale ->
+# `varietyRun.perUnit` 500, `pairStack.perUnit` 50). Both terms are no-ops unless the payload sends
 # settings.variety (maxSameShiftRun / pairStackDays > 0).
 #
 # Run excess: per resident per NON-night shift id, a run of L consecutive days costs max(0, L-N). That is
 # exactly the number of windows of N+1 consecutive dates that are all on the shift, so one bool per
-# window (`w >= sum(window) - N`, minimised) prices it exactly. Night ids are skipped (NIGHT_RULES governs).
+# window (`w >= sum(window) - N`, minimised; a cell with no var counts as a constant: 1 if locked to this
+# shift, else 0) prices it exactly. Night ids are skipped (NIGHT_RULES governs).
 #
 # Pair stacking: per pair of EM residents (payload.em_resident_ids) per area, co-occurrence days on a
 # NON-night shift of that area beyond M. `p[d] >= A_a[d] + A_b[d] - 1` (one-sided, minimised) and
@@ -945,13 +946,22 @@ def _add_variety_terms(model, payload: Payload, store: VarStore, group: TermGrou
                     if shift is None or shift.is_night:
                         continue
                     per_sid.setdefault(sid, {})[i] = var
+            locked_here = {(lc.shift_id, lc.date) for lc in payload.locked if lc.resident_id == resident.id}
             for sid, by_day in per_sid.items():
                 for start in range(0, D - n_run):
-                    window = [by_day.get(start + k) for k in range(n_run + 1)]
-                    if any(v is None for v in window):
-                        continue
+                    vars_ = []
+                    const = 0
+                    for k in range(n_run + 1):
+                        v = by_day.get(start + k)
+                        if v is not None:
+                            vars_.append(v)
+                        elif (sid, dates[start + k]) in locked_here:
+                            const += 1  # fixed to this exact shift without a var: constant 1
+                        # else: ineligible / fixed to another shift: constant 0, breaks the run
+                    if not vars_ or const + len(vars_) <= n_run:
+                        continue  # all-constant window, or it can never exceed N: nothing to optimise
                     w = model.new_bool_var(f"varietyRun[{resident.id},{sid},{start}]")
-                    model.add(w >= sum(window) - n_run)
+                    model.add(w >= sum(vars_) + const - n_run)
                     group.add(run_coef, w)
 
     if n_pair > 0 and pair_coef:

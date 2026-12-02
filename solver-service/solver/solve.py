@@ -185,6 +185,8 @@ _EARLY_STALL_STAGES = (TIER_ERRORS, TIER_BLOCKING)  # added by config.stallEarly
 # quality). Exactly one of TIER_BLOCKING's rest term / TIER_REST is populated per payload (see
 # objective.py); empty stages are skipped by `_solve_staged`.
 _STAGE_NAMES = (TIER_ERRORS, TIER_BLOCKING, TIER_RANK, TIER_REST, TIER_QUALITY)
+# progress `stageName` per staged tier (job progress contract, 2026-12-02); "outerLns" / "weighted" are added by the reporter
+_PROGRESS_STAGE_NAME = dict(zip(_STAGE_NAMES, ("errors", "blocking", "rank", "rest", "quality")))
 
 
 PROGRESS_MIN_INTERVAL_SECONDS = 2.0
@@ -214,6 +216,9 @@ class ProgressReporter:
         self.best = None
         self._t0 = time.time()
         self._last_emit = 0.0
+        self._stage_t0 = self._t0
+        self._stage_budget = None   # seconds allotted to the current stage (None = unknown)
+        self._lns = None            # {neighborhood, iteration, accepted} while in outer LNS
 
     def _rows(self, value) -> list:
         """[[residentId, date, shiftId], ...] of every assigned cell, sorted (one pass over x)."""
@@ -262,17 +267,31 @@ class ProgressReporter:
                 "budget": self.budget,
                 "best": self.best,
                 "runner": runner_info(),
-                **({"stageName": self.label} if self.label else {}),
+                "stageName": self.label or ("weighted" if self.stages == 1 else None),
+                "stageBudget": None if self._stage_budget is None else round(self._stage_budget, 1),
+                "stageElapsed": round(time.time() - self._stage_t0, 1),
+                **({"lns": dict(self._lns)} if self._lns is not None else {}),
                 **({"incumbent": self._incumbent} if self._incumbent is not None else {}),
             })
         except Exception:
             pass
 
-    def begin_stage(self, stage: int, label: str = None) -> None:
+    def begin_stage(self, stage: int, label: str = None, budget: float = None) -> None:
         self.stage = max(self.stage, stage)
         self.label = label
         self.best = None
+        self._stage_t0 = time.time()
+        self._stage_budget = None if budget is None else float(budget)
+        self._lns = None
         self.emit()
+
+    def set_lns(self, neighborhood: str, iteration: int, accepted: int) -> None:
+        """Outer-LNS batch start: records the current neighbourhood / sub-solve count / accepted count. A
+        neighbourhood change always emits at once (so the UI sees every switch); otherwise throttled."""
+        changed = self._lns is None or self._lns.get("neighborhood") != neighborhood
+        self._lns = {"neighborhood": neighborhood, "iteration": int(iteration), "accepted": int(accepted)}
+        if changed or time.time() - self._last_emit >= PROGRESS_MIN_INTERVAL_SECONDS:
+            self.emit()
 
     def set_best(self, value) -> None:
         """Outer-LNS incumbent (quality tier); emits at most once per PROGRESS_MIN_INTERVAL_SECONDS."""
@@ -691,7 +710,7 @@ def _solve_staged(payload: Payload, build_result: BuildResult, hint_eval=None, p
         solver = _configure_solver(payload, allow_repair_hint=False)
         solver.parameters.max_time_in_seconds = deadline.cap(budget)
         if progress is not None:
-            progress.begin_stage(i + 1)
+            progress.begin_stage(i + 1, _PROGRESS_STAGE_NAME[name], deadline.cap(budget))
         threshold = stall_threshold(payload.config.stall_seconds, budget) if name in _STALL_STAGES else 0.0
         if name in _EARLY_STALL_STAGES and payload.config.stall_early_seconds:
             threshold = float(payload.config.stall_early_seconds)
@@ -1020,7 +1039,8 @@ def _solve_pass1(payload: Payload, progress=None, cancel_event=None, deadline: D
         status_name, solver, solve_time_ms = _solve_staged(staged_payload, build_result, hint_eval, progress, handlers, deadline, stall_log, stage_log, stop_event, timing_stages, curve_rows, t_pass1)
         if outer.enabled and status_name in SOLVABLE_STATUSES and not (stop_event is not None and stop_event.is_set()):
             if progress is not None:
-                progress.begin_stage(len(_STAGE_NAMES) + 1, "outerLns")
+                progress.begin_stage(len(_STAGE_NAMES) + 1, "outerLns",
+                                     max(0.0, min(t_pass1 + payload.config.max_time_seconds, deadline.at) - time.time()))
             t_lns = time.time()
             solver, outer_report = run_outer_lns(
                 payload, build_result, solver, _STAGE_NAMES, TIER_QUALITY,
@@ -1054,7 +1074,7 @@ def _solve_pass1(payload: Payload, progress=None, cancel_event=None, deadline: D
         solver = _configure_solver(payload)
         solver.parameters.max_time_in_seconds = deadline.cap(payload.config.max_time_seconds)
         if progress is not None:
-            progress.begin_stage(1)
+            progress.begin_stage(1, "weighted", payload.config.max_time_seconds)
         t0 = time.time()
         status = _solve_with_progress(solver, build_result.model, progress)
         solve_time_ms = int((time.time() - t0) * 1000)
