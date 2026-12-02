@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatQualityValue, diffSchedules, compareQuality, isStrictImprovement, pickFewestChanges, optimizeBudgetOptions, budgetSeconds, lockedCellsForOptimize, crossoverPayload, changesGridModel, shouldAutoOptimize, AUTO_OPTIMIZE_BUDGET_MINUTES } from './optimizeFlow.js';
+import { formatQualityValue, diffSchedules, compareQuality, isStrictImprovement, pickFewestChanges, optimizeBudgetOptions, budgetSeconds, lockedCellsForOptimize, crossoverPayload, changesGridModel, shouldAutoOptimize, AUTO_OPTIMIZE_BUDGET_MINUTES, autoOptimizeSkipToast, AUTO_OPTIMIZE_NO_MACHINE_TOAST } from './optimizeFlow.js';
 
 const S = (e, w, lo, hi, q = []) => ({ errors: e, blockingWarnings: w, belowMin: lo, aboveMax: hi, quality: q });
 
@@ -232,5 +232,15 @@ describe('shouldAutoOptimize', () => {
   it('budget is 10 minutes', () => {
     expect(AUTO_OPTIMIZE_BUDGET_MINUTES).toBe(10);
     expect(budgetSeconds(AUTO_OPTIMIZE_BUDGET_MINUTES, 300)).toBe(600);
+  });
+});
+
+describe('autoOptimizeSkipToast', () => {
+  it('names the real reason', () => {
+    expect(autoOptimizeSkipToast('Every optimizer machine is offline or busy.')).toBe('Optimize skipped: every optimizer machine is offline or busy.');
+  });
+  it('falls back to the generic line', () => {
+    expect(autoOptimizeSkipToast('')).toBe(AUTO_OPTIMIZE_NO_MACHINE_TOAST);
+    expect(autoOptimizeSkipToast(undefined)).toBe(AUTO_OPTIMIZE_NO_MACHINE_TOAST);
   });
 });

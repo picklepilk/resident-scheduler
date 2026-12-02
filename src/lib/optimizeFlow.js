@@ -364,6 +364,11 @@ export function crossoverPayload(candidates, winner, opts = {}) {
 export const AUTO_OPTIMIZE_TRIGGERS = ['generate', 'clearRegenerate'];
 export const AUTO_OPTIMIZE_BUDGET_MINUTES = 10;
 export const AUTO_OPTIMIZE_NO_MACHINE_TOAST = 'Optimize skipped: no optimizer machine is free.';
+// Auto-run start failure: name the real reason when there is one (offline/busy machines, auth), else the generic line.
+export function autoOptimizeSkipToast(message) {
+  const m = typeof message === 'string' ? message.trim().replace(/\.+$/, '') : '';
+  return m ? `Optimize skipped: ${m[0].toLowerCase()}${m.slice(1)}.` : AUTO_OPTIMIZE_NO_MACHINE_TOAST;
+}
 
 const hasAnyCell = schedule => cellMap(schedule).size > 0;
 

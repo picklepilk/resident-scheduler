@@ -47,7 +47,7 @@ import RunLocationPanel from './RunLocationPanel.jsx';
 import { SOLVER_ENABLED, getCachedRunner, solveRemote, LOCAL_SOLVER_URL, checkLocalSolverHealth, markSolverJobsDurable, probeSolverJobsMode, normalizeSolverTarget, shouldPolishLocal } from './lib/solverClient.js';
 import { SOLVER_POOL_ENABLED, canPickSolverMachine, getSolverPool, isRemoteTarget, poolTargetName, pickSolverTarget, probePool, probeSolverHealth, selectBestOfMachines, bestOfCandidates } from './lib/solverPool.js';
 import { DEFAULT_SOLVE_MAX_TIME_SECONDS, DEEP_SOLVE_MAX_TIME_SECONDS, solverBudgetSeconds, solverTimeoutMs, backendFor, backendLabel, buildEngineComparison, qualityVectorLabels, restSlotCount } from './lib/solverBudget.js';
-import { diffSchedules as diffOptimizeCells, formatQualityValue, compareQuality, isStrictImprovement, budgetSeconds as optimizeBudgetSeconds, lockedCellsForOptimize, pickBestOfMachines, bestOfLine, bestOfSeed, aggregateBestOfJobs, BEST_OF_TARGET, optimizeRunPlan, targetFeatures, capsFromFeatures, budgetAvailable, stoppedEarlyText, commonFeatures, shouldAutoOptimize, AUTO_OPTIMIZE_BUDGET_MINUTES, AUTO_OPTIMIZE_NO_MACHINE_TOAST } from './lib/optimizeFlow.js';
+import { diffSchedules as diffOptimizeCells, formatQualityValue, compareQuality, isStrictImprovement, budgetSeconds as optimizeBudgetSeconds, lockedCellsForOptimize, pickBestOfMachines, bestOfLine, bestOfSeed, aggregateBestOfJobs, BEST_OF_TARGET, optimizeRunPlan, targetFeatures, capsFromFeatures, budgetAvailable, stoppedEarlyText, commonFeatures, shouldAutoOptimize, AUTO_OPTIMIZE_BUDGET_MINUTES, autoOptimizeSkipToast } from './lib/optimizeFlow.js';
 import { appendSample, describeTrend, shouldAutoStop, bestOfProgress, incumbentToSchedule, summarizeLive, liveComparison, shouldRecomputeLive, incumbentKey } from './lib/optimizeLive.js';
 import OptimizeMenuSection from './components/OptimizeMenuSection.jsx';
 import OptimizePrecheckLine from './components/OptimizePrecheckLine.jsx';
@@ -18510,7 +18510,7 @@ function ScheduleGrid({ liveSetup, onNavigateFix, allResidents, block, updateBlo
       if (r.longRun) showToast('Long polish started: it can take up to 2 hours and is meant to be left running, for example overnight. It keeps running on the solver machine. Open the Schedule tab on this device later and the result will be waiting for you (kept 24 hours).', 'green');
       else showToast(`Optimizing on ${r.usingLocal ? 'this computer' : (r.machineName || 'the cloud optimizer')} (~${Math.round(r.budgetSeconds / 60)} min) - only locked cells are pinned. Keep working; review the result when it finishes.`, 'green');
     } catch (e) {
-      if (auto) showToast(AUTO_OPTIMIZE_NO_MACHINE_TOAST, 'amber');
+      if (auto) showToast(autoOptimizeSkipToast(e?.message), 'amber');
       else showToast(`Could not start Optimize: ${e.message}`, 'red');
     } finally {
       setLongSolveSubmitting(false);
