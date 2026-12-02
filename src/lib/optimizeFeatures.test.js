@@ -99,9 +99,10 @@ describe('targetFeatures', () => {
     expect(targetFeatures({ preference: 'pool:Mac', poolStatus: pool })).toEqual(['stop', 'longRun']);
     expect(targetFeatures({ preference: 'pool:Old', poolStatus: pool })).toEqual([]);
   });
-  it('Auto follows the same pick as submit (this computer first, else first idle pool machine)', () => {
+  it('Auto follows the same pick as submit (first idle pool machine, else this computer)', () => {
     expect(targetFeatures({ preference: 'cloud', poolStatus: pool })).toEqual(['stop', 'longRun']);
-    expect(targetFeatures({ preference: 'cloud', localStatus: { online: true, busy: false, features: [] }, poolStatus: pool })).toEqual([]);
+    expect(targetFeatures({ preference: 'cloud', localStatus: { online: true, busy: false, features: [] }, poolStatus: pool })).toEqual(['stop', 'longRun']);
+    expect(targetFeatures({ preference: 'cloud', localStatus: { online: true, busy: false, features: [] }, poolStatus: pool.map(m => ({ ...m, busy: true })) })).toEqual([]);
   });
   it('Best of = what every machine offers', () => {
     expect(targetFeatures({ preference: BEST_OF_TARGET, poolStatus: pool })).toEqual(['stop']);

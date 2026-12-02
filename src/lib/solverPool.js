@@ -86,9 +86,9 @@ const usable = s => s && s.online && !s.busy;
 // `poolStatus` = probePool() output. Returns { url, usingLocal, name, reason } — url null = no
 // optimizer available (caller keeps the built-in result). `reason` explains any fallback for a toast.
 //   builtin      -> nothing
-//   cloud (Auto) -> this computer if usable, else first usable pool machine
-//   local        -> this computer, else Auto over the pool
-//   pool:<name>  -> that machine if usable, else Auto (local first) with a reason
+//   cloud (Auto) -> first usable pool machine in pool order (build-time VITE_SOLVER_POOL), else this computer
+//   local        -> this computer, else first usable pool machine
+//   pool:<name>  -> that machine if usable, else first usable pool machine, then this computer, with a reason
 export function pickSolverTarget({ preference, localStatus = null, poolStatus = [] }) {
   if (preference === 'builtin') return { url: null, usingLocal: false, name: null, reason: null };
   const local = usable(localStatus) ? { url: LOCAL_SOLVER_URL, usingLocal: true, name: 'This computer' } : null;
@@ -103,7 +103,7 @@ export function pickSolverTarget({ preference, localStatus = null, poolStatus = 
   if (wanted !== null) {
     const m = poolStatus.find(s => s.name === wanted);
     if (usable(m)) return { url: m.url, usingLocal: false, name: m.name, reason: null };
-    const fb = local || firstPool();
+    const fb = firstPool() || local;
     const reason = `${wanted} is ${!m ? 'not configured' : m.online ? 'busy' : 'offline'}`;
     return fb ? { ...fb, reason } : { url: null, usingLocal: false, name: null, reason: `${reason}; ${why()}` };
   }
@@ -111,7 +111,8 @@ export function pickSolverTarget({ preference, localStatus = null, poolStatus = 
     const fb = firstPool();
     return fb ? { ...fb, reason: 'this computer is not running the optimizer' } : { url: null, usingLocal: false, name: null, reason: `this computer is not running the optimizer; ${why()}` };
   }
-  const pick = local || firstPool();
+  // Auto: pool order first, this computer only when no pool machine is usable. 'local' keeps local-first (handled above).
+  const pick = preference === 'local' ? (local || firstPool()) : (firstPool() || local);
   return pick ? { ...pick, reason: null } : { url: null, usingLocal: false, name: null, reason: why() };
 }
 

@@ -39,9 +39,28 @@ describe('pickSolverTarget', () => {
   it('builtin -> nothing', () => {
     expect(pickSolverTarget({ preference: 'builtin', poolStatus: pool }).url).toBeNull();
   });
-  it('Auto prefers this computer (chief PC) when running and idle', () => {
-    expect(pickSolverTarget({ preference: 'cloud', localStatus: { online: true, busy: false }, poolStatus: pool }))
+  const localOk = { online: true, busy: false };
+  it('Auto uses pool order first even when this computer is idle', () => {
+    expect(pickSolverTarget({ preference: 'cloud', localStatus: localOk, poolStatus: pool }))
+      .toMatchObject({ name: 'PicklePower', usingLocal: false });
+  });
+  it('Auto falls back to this computer only when no pool machine is usable', () => {
+    const st = pool.map(m => ({ ...m, busy: true }));
+    expect(pickSolverTarget({ preference: 'cloud', localStatus: localOk, poolStatus: st }))
       .toMatchObject({ url: LOCAL_SOLVER_URL, usingLocal: true });
+    expect(pickSolverTarget({ preference: 'cloud', localStatus: localOk, poolStatus: [] }))
+      .toMatchObject({ url: LOCAL_SOLVER_URL, usingLocal: true });
+  });
+  it("'local' keeps this computer first", () => {
+    expect(pickSolverTarget({ preference: 'local', localStatus: localOk, poolStatus: pool }))
+      .toMatchObject({ url: LOCAL_SOLVER_URL, usingLocal: true });
+  });
+  it('pool:<name> unusable -> pool order first, then this computer', () => {
+    expect(pickSolverTarget({ preference: 'pool:PickleBook', localStatus: localOk, poolStatus: with_(1, { busy: true }) }))
+      .toMatchObject({ name: 'PicklePower', usingLocal: false, reason: 'PickleBook is busy' });
+    const st = pool.map(m => ({ ...m, busy: true }));
+    expect(pickSolverTarget({ preference: 'pool:PickleBook', localStatus: localOk, poolStatus: st }))
+      .toMatchObject({ usingLocal: true, reason: 'PickleBook is busy' });
   });
   it('Auto skips busy/offline in order', () => {
     const st = with_(0, { busy: true }).map((m, j) => (j === 1 ? { ...m, online: false } : m));

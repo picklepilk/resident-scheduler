@@ -357,3 +357,23 @@ export function crossoverPayload(candidates, winner, opts = {}) {
     return null;
   }
 }
+
+// ─── AUTO-OPTIMIZE AFTER GENERATE (owner 2026-12-02) ────────────────────────────────────────────
+// Header Generate (fill) and Clear & Regenerate start a 10-minute Optimize on their own result.
+// Nothing else does (Regenerate Range/Unlocked, Fix Violations, "clear violators and generate").
+export const AUTO_OPTIMIZE_TRIGGERS = ['generate', 'clearRegenerate'];
+export const AUTO_OPTIMIZE_BUDGET_MINUTES = 10;
+export const AUTO_OPTIMIZE_NO_MACHINE_TOAST = 'Optimize skipped: no optimizer machine is free.';
+
+const hasAnyCell = schedule => cellMap(schedule).size > 0;
+
+// Pure. -> { run: boolean, reason: string|null }. Skips are silent except 'no-machine' (decided by the caller
+// once the machine lookup fails). `target` = res_solver_target; `result` = the committed generate result.
+export function shouldAutoOptimize({ trigger, appSettings, target, result, inProgress = false } = {}) {
+  if (!AUTO_OPTIMIZE_TRIGGERS.includes(trigger)) return { run: false, reason: 'trigger' };
+  if (appSettings?.useSolverService === false) return { run: false, reason: 'service-off' };
+  if (target === 'builtin') return { run: false, reason: 'builtin' };
+  if (inProgress) return { run: false, reason: 'in-progress' };
+  if (!result || !hasAnyCell(result.schedule)) return { run: false, reason: 'no-result' };
+  return { run: true, reason: null };
+}
