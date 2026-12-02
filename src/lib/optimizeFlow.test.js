@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatQualityValue, diffSchedules, compareQuality, isStrictImprovement, pickFewestChanges, optimizeBudgetOptions, budgetSeconds, lockedCellsForOptimize, crossoverPayload, changesGridModel, shouldAutoOptimize, AUTO_OPTIMIZE_BUDGET_MINUTES, autoOptimizeSkipToast, AUTO_OPTIMIZE_NO_MACHINE_TOAST } from './optimizeFlow.js';
+import { formatQualityValue, diffSchedules, compareQuality, isStrictImprovement, noImprovementMessage, pickFewestChanges, optimizeBudgetOptions, budgetSeconds, lockedCellsForOptimize, crossoverPayload, changesGridModel, shouldAutoOptimize, AUTO_OPTIMIZE_BUDGET_MINUTES, autoOptimizeSkipToast, AUTO_OPTIMIZE_NO_MACHINE_TOAST } from './optimizeFlow.js';
 
 const S = (e, w, lo, hi, q = []) => ({ errors: e, blockingWarnings: w, belowMin: lo, aboveMax: hi, quality: q });
 
@@ -242,5 +242,20 @@ describe('autoOptimizeSkipToast', () => {
   it('falls back to the generic line', () => {
     expect(autoOptimizeSkipToast('')).toBe(AUTO_OPTIMIZE_NO_MACHINE_TOAST);
     expect(autoOptimizeSkipToast(undefined)).toBe(AUTO_OPTIMIZE_NO_MACHINE_TOAST);
+  });
+});
+
+describe('noImprovementMessage', () => {
+  const base = { errors: 2, blockingWarnings: 0, belowMin: 40, aboveMax: 0, quality: [41, 0, 0, 2169.6] };
+  it('names the first measure where the result is worse (coverage outranks quality)', () => {
+    const opt = { ...base, belowMin: 64, quality: [88, 0, 1, 1406] };
+    expect(noImprovementMessage(base, opt)).toBe("Not applied: the optimizer's best schedule has more coverage slots below min or above max (64 vs 40 now). Your schedule is unchanged.");
+  });
+  it('names a quality slot by its label and rounds decimals', () => {
+    const opt = { ...base, quality: [41, 0, 0, 2200.04] };
+    expect(noImprovementMessage(base, opt)).toMatch(/more fairness \+ shape \(2200 vs 2169\.6 now\)/);
+  });
+  it('says the scores tie when nothing differs', () => {
+    expect(noImprovementMessage(base, { ...base })).toMatch(/^No improvement found: .*scores the same/);
   });
 });

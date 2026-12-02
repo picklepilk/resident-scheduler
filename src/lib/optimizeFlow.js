@@ -149,6 +149,22 @@ function cmpVec(a, b) {
   return 0;
 }
 
+// Toast when an Optimize result is not offered: name the measure that decided it, in the same
+// lexicographic order isStrictImprovement uses, so "N improvements found" during the run (the
+// solver's own score) and the refusal here (the app's score) don't read as a contradiction.
+export function noImprovementMessage(beforeSummary, afterSummary) {
+  const b = vector(beforeSummary), a = vector(afterSummary);
+  const labels = ['errors', 'blocking warnings', 'coverage slots below min or above max', ...QUALITY_LABELS.map(l => l.toLowerCase())];
+  const fmt = v => (Number.isInteger(v) ? String(v) : String(Math.round(v * 10) / 10));
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const d = (a[i] || 0) - (b[i] || 0);
+    if (d === 0) continue;
+    if (d < 0) break;
+    return `Not applied: the optimizer's best schedule has more ${labels[i] || `quality ${i - 2}`} (${fmt(a[i] || 0)} vs ${fmt(b[i] || 0)} now). Your schedule is unchanged.`;
+  }
+  return "No improvement found: the optimizer's best schedule scores the same as yours. Your schedule is unchanged.";
+}
+
 export function isStrictImprovement(beforeSummary, afterSummary) {
   return cmpVec(vector(afterSummary), vector(beforeSummary)) < 0;
 }

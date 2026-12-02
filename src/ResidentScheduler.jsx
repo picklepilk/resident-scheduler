@@ -49,7 +49,7 @@ import RunLocationPanel from './RunLocationPanel.jsx';
 import { SOLVER_ENABLED, getCachedRunner, solveRemote, LOCAL_SOLVER_URL, checkLocalSolverHealth, markSolverJobsDurable, probeSolverJobsMode, normalizeSolverTarget, shouldPolishLocal } from './lib/solverClient.js';
 import { SOLVER_POOL_ENABLED, canPickSolverMachine, getSolverPool, isRemoteTarget, poolTargetName, pickSolverTarget, probePool, probeSolverHealth, selectBestOfMachines, bestOfCandidates } from './lib/solverPool.js';
 import { DEFAULT_SOLVE_MAX_TIME_SECONDS, DEEP_SOLVE_MAX_TIME_SECONDS, solverBudgetSeconds, solverTimeoutMs, backendFor, backendLabel, buildEngineComparison, qualityVectorLabels, restSlotCount } from './lib/solverBudget.js';
-import { diffSchedules as diffOptimizeCells, formatQualityValue, compareQuality, isStrictImprovement, budgetSeconds as optimizeBudgetSeconds, lockedCellsForOptimize, pickBestOfMachines, bestOfLine, bestOfSeed, aggregateBestOfJobs, BEST_OF_TARGET, optimizeRunPlan, targetFeatures, capsFromFeatures, budgetAvailable, stoppedEarlyText, commonFeatures, shouldAutoOptimize, AUTO_OPTIMIZE_BUDGET_MINUTES, autoOptimizeSkipToast } from './lib/optimizeFlow.js';
+import { diffSchedules as diffOptimizeCells, formatQualityValue, compareQuality, isStrictImprovement, noImprovementMessage, budgetSeconds as optimizeBudgetSeconds, lockedCellsForOptimize, pickBestOfMachines, bestOfLine, bestOfSeed, aggregateBestOfJobs, BEST_OF_TARGET, optimizeRunPlan, targetFeatures, capsFromFeatures, budgetAvailable, stoppedEarlyText, commonFeatures, shouldAutoOptimize, AUTO_OPTIMIZE_BUDGET_MINUTES, autoOptimizeSkipToast } from './lib/optimizeFlow.js';
 import { appendSample, describeTrend, shouldAutoStop, bestOfProgress, incumbentToSchedule, summarizeLive, liveComparison, shouldRecomputeLive, incumbentKey } from './lib/optimizeLive.js';
 import AreaCoverageMap from './components/AreaCoverageMap.jsx';
 import OptimizeMenuSection from './components/OptimizeMenuSection.jsx';
@@ -3724,6 +3724,31 @@ const CHANGELOG = [
       'A filled cell offers **Give to** or **Swap with** another resident, one click to apply.',
       'An empty cell offers **Assign**, showing eligible residents who most need the shift.',
       'Locked cells show their lock status only — unlock first to edit.',
+    ],
+  },
+  // 2026-12-02 Optimize entry: same non-interrupting insert (CHANGELOG[0] unchanged).
+  {
+    id: '2026-12-02-optimize-review',
+    date: '2026-12-02',
+    title: 'Optimize: runs after Generate, shows what changed, optimize again with a reason',
+    items: [
+      '**Generate** and **Clear & Regenerate** now start a 10-minute **Optimize** on their own (Mac first, then PicklePower). You review the result before anything is applied.',
+      'The review window has a **Changes** grid: switch between **Before**, **After** and **Both** to see which cells the optimizer moved. A **?** next to each score explains how to read it.',
+      'Tick a reason under **Focus on** (Generate ▾ menu or the review window): **Too many same-shift runs**, **Coverage gaps**, **Uneven nights, weekends or holidays**, or **Keep my schedule mostly as is**. **Accept and optimize again** applies the result and starts the next run with those reasons.',
+      'The optimizer now pushes harder against working the same day or evening shift more than 3 days in a row. Nights are not affected.',
+      'While it runs, a chip in the header shows the machine, the step and the time left on every tab, the browser tab title reads "(Optimizing 3/6)", and the progress panel says in one line what it is doing.',
+    ],
+  },
+  // 2026-12-02 schedule view entry: same non-interrupting insert (CHANGELOG[0] unchanged).
+  {
+    id: '2026-12-02-schedule-view',
+    date: '2026-12-02',
+    title: 'Fill missing dates in place, area coverage map, resident badges',
+    items: [
+      'In **Before You Generate**, missing Journal Club, First Friday, Wellness Wednesday, Code Blue, procedure and anesthesia dates can be entered right in the popup.',
+      'The **Schedule** tab has an **Area coverage map**: each day and area shows whether it is below minimum, covered, at max or over max.',
+      'Calendar chips show who each resident is: **EM1–3**, **BAMC1**, and a dashed outline for off-service residents.',
+      '**Import Backup** now skips any item with an unexpected format and tells you which, instead of saving it.',
     ],
   },
   // Rotation ledger entry: same non-interrupting insert (CHANGELOG[0] unchanged).
@@ -18677,7 +18702,7 @@ function ScheduleGrid({ liveSetup, onNavigateFix, updateAyData, setEmRoster, all
       if (!isStrictImprovement(cur, opt)) {
         const fo = job.focus?.length ? focusOutcome(cur, opt, job.focus) : null;
         if (!fo?.offer) {
-          showToast('No improvement found — the current schedule is as good or better.', 'amber');
+          showToast(noImprovementMessage(cur, opt), 'amber');
           return;
         }
         const fmt = r => `${r.label} ${formatQualityValue(r.before)} → ${formatQualityValue(r.after)}`;
