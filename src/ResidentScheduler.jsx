@@ -35,6 +35,7 @@ import { describeCapacityGap, splitFairnessPoints } from './lib/structuralFloor.
 import { resolveHolidays, defaultUsHolidays, holidayDateSet, holidayDatesInRange, holidaysInRange, buildHolidayRoster } from './lib/holidays.js';
 import { resolveEligibilityList, eligibilityDiff, normalizeEligibilityOverride, isEligibilityDiffEmpty } from './lib/eligibilityOverrides.js';
 import { ResidentBadge, ResidentBadgeLegend } from './components/ResidentBadge.jsx';
+import { residentBadge } from './lib/residentBadge.js';
 import { splitCsvLine, splitName, matchCategory, parseRosterText, parseDateRangeInAY, CATEGORIES, CAT_MAP, normalizeToken, DATE_RANGE_RE } from './lib/parse.js';
 import { stripNameSuffix, nameTokenSet, tokensIntersect, matchRosterByName } from './lib/nameMatch.js';
 import { normalizeVarietyRule, varietyStats, DEFAULT_VARIETY_RULE, VARIETY_MAX_VALUE } from './lib/variety.js';
@@ -21271,9 +21272,9 @@ export function ScheduleCalendarView({ dates, residents, sched, coverageByDate, 
                           <span className="text-[9px] font-semibold text-gray-300">{CALENDAR_TIME_OF_DAY_LABEL[t]}</span>
                           {byTimeOfDay[t].map(({r, sid}) => (
                             <button key={`${r.id}_${sid}`} onClick={()=>onChipClick(r, ds)}
-                              className={`block w-full text-[10px] font-medium px-1 py-0.5 rounded truncate text-left ${SHIFT_MAP[sid]?.chip}`}
-                              title={`${sid} — ${r.lastName}, ${r.firstName}`}>
-                              {sid} · {r.lastName}<ResidentBadge resident={r}/>
+                              className={`flex items-center w-full text-[10px] font-medium px-1 py-0.5 rounded text-left ${SHIFT_MAP[sid]?.chip}`}
+                              title={`${sid} — ${r.lastName}, ${r.firstName}${residentBadge(r).text ? ` (${residentBadge(r).text})` : ''}`}>
+                              <span className="truncate min-w-0">{sid} · {r.lastName}</span><span className="shrink-0"><ResidentBadge resident={r}/></span>
                             </button>
                           ))}
                         </div>
@@ -21400,9 +21401,9 @@ export const MonthCalendarView = React.memo(function MonthCalendarView({ dates, 
                   <div className="flex flex-col gap-0.5 max-h-[70px] overflow-y-auto">
                     {assignments.slice(0, MONTH_CELL_CHIP_CAP).map(({r, sid}) => (
                       <button key={`${r.id}_${sid}`} onClick={()=>onChipClick(r, ds)}
-                        className={`block w-full text-[9px] font-medium px-1 py-0.5 rounded truncate text-left ${SHIFT_MAP[sid]?.chip}`}
-                        title={`${sid} — ${r.lastName}, ${r.firstName}`}>
-                        {r.lastName}<ResidentBadge resident={r}/> · {sid}
+                        className={`flex items-center w-full text-[9px] font-medium px-1 py-0.5 rounded text-left ${SHIFT_MAP[sid]?.chip}`}
+                        title={`${sid} — ${r.lastName}, ${r.firstName}${residentBadge(r).text ? ` (${residentBadge(r).text})` : ''}`}>
+                        <span className="truncate min-w-0">{r.lastName}</span><span className="shrink-0"><ResidentBadge resident={r}/></span><span className="shrink-0 whitespace-pre"> · {sid}</span>
                       </button>
                     ))}
                     {assignments.length > MONTH_CELL_CHIP_CAP && (
