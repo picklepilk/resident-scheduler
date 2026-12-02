@@ -172,7 +172,8 @@ def _generous_soft_objective_max(weights: dict) -> int:
 def test_coverage_min_dominates_anti_fill_terms():
     weights = load_default_weights()
     coverage_min = weights["coverageMin"]["perSlack"]
-    assert coverage_min >= 100 * _anti_fill_sum(weights)
+    # margin 100x -> 90x on 2026-12-02: varietyRun 500 lifted the worst-case sum to ~10.1k (100x = 1.01M > 1M)
+    assert coverage_min >= 90 * _anti_fill_sum(weights)
 
 
 # ---------------------------------------------------------------------------

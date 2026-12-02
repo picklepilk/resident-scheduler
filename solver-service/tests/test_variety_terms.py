@@ -100,3 +100,40 @@ def test_report_counts_match_term_pricing():
     assert compute_variety_report(payload, sched) == {"runExcess": 10, "pairExcess": 4}
     nights = {r: {dates[i]: "POD-N" for i in range(6)} for r in ("r1", "r2")}
     assert compute_variety_report(payload, nights) == {"runExcess": 0, "pairExcess": 0}
+
+
+# ---- cells without a var (2026-12-02) ----
+def _cost_locked(locked, pinned, n=6, run=3, eligible_skip=()):
+    """Resident r1 on POD-D; `locked` = day indexes locked to POD-D; `pinned` = day indexes the solver pins to POD-D."""
+    dates = _dates(n)
+    elig = {d: (["POD-D"] if i not in eligible_skip else []) for i, d in enumerate(dates)}
+    raw = make_payload(
+        residents=[make_resident("r1")], shifts=SHIFTS, dates=dates, eligible={"r1": elig},
+        coverage={s: {d: {"min": 0, "max": 5} for d in dates} for s in SHIFTS},
+        settings={"enforceRest": True, "enforceWeekendOff": True, "variety": {"maxSameShiftRun": run, "pairStackDays": 0}},
+        locked=[{"residentId": "r1", "date": dates[i], "shiftId": "POD-D"} for i in locked],
+    )
+    payload = parse_payload(raw)
+    model = cp_model.CpModel()
+    store = build_variables(model, payload)
+    for i, d in enumerate(dates):
+        v = store.get_x("r1", "POD-D", d)
+        if v is not None:
+            model.add(v == (1 if i in pinned or i in locked else 0))
+    group = TermGroup("t")
+    objective_mod._add_variety_terms(model, payload, store, group, W)
+    expr = sum((c * e for c, e in group.terms), start=0)
+    model.minimize(expr)
+    solver = cp_model.CpSolver()
+    assert solver.status_name(solver.solve(model)) == "OPTIMAL"
+    return int(solver.value(expr))
+
+
+def test_run_through_locked_cell_is_penalised():
+    # days 0,1,3 pinned, day 2 locked: run of 4 through the locked cell = 1 excess
+    assert _cost_locked(locked=[2], pinned=[0, 1, 3]) == 150
+
+
+def test_ineligible_cell_breaks_run():
+    # day 2 has no var (ineligible): runs 0-1 and 3-4 are both within N=3
+    assert _cost_locked(locked=[], pinned=[0, 1, 3, 4], eligible_skip=(2,)) == 0

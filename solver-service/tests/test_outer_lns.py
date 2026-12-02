@@ -116,7 +116,27 @@ def test_progress_label_outer_lns():
     payload = parse_payload(_raw(outerLns={"enabled": True, "fraction": 0.5, "subSolveSeconds": 1}))
     solve(payload, on_progress=seen.append)
     assert seen[-1]["stages"] == len(_STAGE_NAMES) + 1
-    assert all("stageName" not in p for p in seen if p["stage"] <= len(_STAGE_NAMES)) 
+    assert all(p["stageName"] != "outerLns" for p in seen if p["stage"] <= len(_STAGE_NAMES))
+    assert all(p["stageName"] == "outerLns" for p in seen if p["stage"] == len(_STAGE_NAMES) + 1)
+
+
+def test_progress_lns_block_during_outer_lns():
+    from solver.solve import ProgressReporter
+    events = []
+    payload = parse_payload(_raw())
+    br, s = _bad_incumbent(payload)
+    pr = ProgressReporter(events.append, 5.0, len(_STAGE_NAMES) + 1)
+    pr.begin_stage(len(_STAGE_NAMES) + 1, "outerLns", 5.0)
+    run_outer_lns(
+        payload, br, s, _STAGE_NAMES, TIER_QUALITY, lambda: _configure_solver(payload, allow_repair_hint=False),
+        deadline=time.time() + 4, sub_solve_seconds=1, seed=7, progress=pr,
+    )
+    with_lns = [e for e in events if "lns" in e]
+    assert with_lns and all(e["stageName"] == "outerLns" and e["stageBudget"] == 5.0 for e in with_lns)
+    assert set(with_lns[-1]["lns"]) == {"neighborhood", "iteration", "accepted"}
+    assert with_lns[0]["lns"]["neighborhood"] in {"window", "residents", "shiftWindow", "worstTerms", "nightCleanup", "qualityWorst"}
+    iters = [e["lns"]["iteration"] for e in with_lns]
+    assert iters == sorted(iters)
 
 
 # --- config.outerLns.tiers = "all" (opt-in) ---

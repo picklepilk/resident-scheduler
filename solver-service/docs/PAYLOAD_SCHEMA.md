@@ -1677,7 +1677,7 @@ Owner decision 2026-11-22: add a soft "Shift variety" rule (JS `src/lib/variety.
 Measured on the real Block 6 (cleared, 300 s): solver schedules had mean longest same-shift-id run ~3.9 days vs built-in ~3.1 and chief ~3.2.
 
 - **Payload (additive, optional):** `settings.variety = {maxSameShiftRun, pairStackDays}`; either value `0`/absent turns that term off (a payload without the field solves exactly as before). The app sends `0/0` when the rule is disabled. Pair stacking uses `emResidentIds`.
-- **Weights (QUALITY tier, tier 4; JS FAIRNESS_AXIS_WEIGHTS x50):** `varietyRun.perUnit` 150 (JS `varietyRunExcess` 3), `pairStack.perUnit` 50 (JS `pairStackExcess` 1). They live in the existing last slot, never a new tier, so they cannot outrank coverage, rest or seniority.
+- **Weights (QUALITY tier, tier 4; JS FAIRNESS_AXIS_WEIGHTS x50):** `varietyRun.perUnit` 500 (JS `varietyRunExcess` 10; was 150/3 until 2026-12-02), `pairStack.perUnit` 50 (JS `pairStackExcess` 1). They live in the existing last slot, never a new tier, so they cannot outrank coverage, rest or seniority.
 - **Run excess** (`objective._add_variety_terms`): per resident, per NON-night shift id, a run of L consecutive dates costs `max(0, L - N)`, which equals the number of windows of N+1 consecutive dates that are all that shift id. One bool per window, `w >= sum(window) - N`, minimised. Night ids are skipped: NIGHT_RULES already governs night runs (consolidated 5-6) and a variety cap would fight that.
 - **Pair stacking:** per pair of EM residents and AREA, co-occurrence days on a NON-night shift of that area beyond M. Size control: only pair+area combinations where both residents have a var in that area on more than M shared dates exist; one-sided linearisation `p >= A_a + A_b - 1` (A = sum of the resident's non-night vars in the area that day) plus `excess >= sum(p) - M`. No AND channelling constraints.
 - **Area churn reduced:** `workShape.areaChurnCost` 25 -> 12. JS caps the continuity reward (`AREA_CHURN_FREE_AFTER` = 3: leaving an area after 3+ days in it is free); the solver approximates that by halving the per-change cost, because an exact "streak >= 3" waiver would need 3-day AND literals per resident-day. Documented drift, not asserted equal.
@@ -1871,3 +1871,16 @@ Free set per step: round-robin over the stored solutions that differ from the cu
 Sub-solve: the ordinary shared quality clone; objective, tier bounds and acceptance unchanged. The sub-solve is hinted with the incumbent (not the other solution's values; skipped to keep `_set_hint` unchanged).
 
 Report: `report.outerLns.byNeighborhood.crossover` (same stats as the others) and `report.outerLns.crossover = {solutions, diffCells}`: `solutions` = count kept after parsing, `diffCells[i]` = free-able differing resident-days of solution `i` against the start incumbent.
+
+
+## 2026-12-02: variety weight 500, runs through var-less cells, richer job progress
+
+- **Variety weight:** `varietyRun.perUnit` 150 -> 500 (JS `FAIRNESS_AXIS_WEIGHTS.varietyRunExcess` 3 -> 10, x50). `pairStack` stays 50. Same QUALITY tier slot.
+- **Run windows over cells without a var:** a window cell with no decision variable is a constant: 1 if locked to that exact shift id, else 0 (ineligible or fixed elsewhere, which breaks the run). Windows with no var, or whose max possible sum is <= N, add no term. Locked cells normally carry a var pinned to 1, so they were already counted.
+- **Job progress (additive; old clients ignore the new keys).** `GET /jobs/{id}` `progress` and `solve(..., on_progress=)` events, EVERY event:
+  - `stageName`: `errors|blocking|rank|rest|quality` (staged ladder, `stage` 1-5), `outerLns` (`stage` 6), `weighted` (`objectiveMode: "weighted"`, `stages` 1).
+  - `stageBudget`: seconds allotted to the current stage (after rollover and the ladder quality cap; outer LNS = time left in the run), `null` if unknown.
+  - `stageElapsed`: seconds since the current stage started.
+  - `lns` (ONLY during `outerLns`, from the first batch on): `{neighborhood, iteration, accepted}`. `neighborhood` = current batch's neighbourhood (parallel batches joined with `+`), `iteration` = sub-solves tried so far, `accepted` = accepted improvements so far. A neighbourhood change emits immediately; otherwise events stay throttled (`PROGRESS_MIN_INTERVAL_SECONDS`, 2 s).
+  - Existing keys unchanged: `stage, stages, elapsed, budget, best, runner[, incumbent]`.
+  - Example: `{"stage":6,"stages":6,"elapsed":41.3,"budget":60,"best":812.0,"runner":{...},"stageName":"outerLns","stageBudget":38.2,"stageElapsed":22.7,"lns":{"neighborhood":"nightCleanup","iteration":14,"accepted":3}}`

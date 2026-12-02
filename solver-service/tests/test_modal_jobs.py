@@ -365,3 +365,26 @@ def test_submit_allowed_after_cancel():
     jid = backend.submit(parse_payload(raw), "sub:a", raw=raw)
     backend.cancel(jid, "sub:a")
     assert backend.submit(parse_payload(raw), "sub:a", raw=raw) == "fc-2"
+
+
+# ---- richer progress contract (2026-12-02): stageName / stageBudget / stageElapsed / lns -------------
+def test_progress_has_stage_name_budget_elapsed_per_stage():
+    events = []
+    raw = load_fixture("small_feasible.json")
+    raw.setdefault("config", {})["outerLns"] = {"enabled": False}
+    solve(parse_payload(raw), on_progress=events.append)
+    names = ["errors", "blocking", "rank", "rest", "quality"]
+    assert events and all(e["stageName"] in names for e in events)
+    assert all("lns" not in e for e in events)
+    assert all(e["stageElapsed"] >= 0 and "stageBudget" in e for e in events)
+    order = [e["stageName"] for e in events]
+    assert order == sorted(order, key=names.index)
+    assert any(isinstance(e["stageBudget"], float) for e in events)
+
+
+def test_progress_weighted_mode_stage_name():
+    events = []
+    raw = load_fixture("small_feasible.json")
+    raw.setdefault("config", {})["objectiveMode"] = "weighted"
+    solve(parse_payload(raw), on_progress=events.append)
+    assert events and all(e["stageName"] == "weighted" for e in events)

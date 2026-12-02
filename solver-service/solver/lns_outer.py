@@ -1082,6 +1082,8 @@ def run_outer_lns(
         if not batch:
             continue
         if progress is not None:
+            progress.set_lns("+".join(dict.fromkeys(b[0] for b in batch)),
+                             sum(v["tried"] for v in stats.values()), report["accepted"])
             progress.set_best(float(incumbent_tiers[quality_name]))
         runs = []
         setup_ms: list = []  # per batch entry: (domainsMs, hintMs, makeSolverMs)
