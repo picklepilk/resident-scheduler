@@ -3,6 +3,7 @@
 // { errors, blockingWarnings, belowMin, aboveMax, quality: number[] } (lower is better everywhere).
 
 import { pickSolverTarget, selectBestOfMachines } from './solverPool.js';
+import { FAIRNESS_AXIS_WEIGHTS } from './scheduleQuality.js';
 
 const isFilled = v => v !== undefined && v !== null && v !== '';
 
@@ -66,6 +67,49 @@ export function changesGridModel(diff, { residentOrder, residentName } = {}) {
 }
 
 const QUALITY_LABELS = ['Coverage misses', 'Senior gaps', 'Rest compromises', 'Fairness + shape'];
+// ─── SCORE LEGEND ───────────────────────────────────────────────────────────────────────────────
+// Plain-language help per compareQuality row key, for the review window's "?" buttons. Claims checked
+// against scoreGenerationResult / computeQualityMetrics (scheduleQuality.js). quality0..2 follow the
+// Soft Rule Priority setting; the labels (and this help) assume the default order shown in the table.
+export const QUALITY_HELP = {
+  errors: 'Hard problems in the schedule, such as a rule that cannot be broken or a resident short of their required shifts. Lower is better. Errors rank above every other row, so fixing one beats any improvement further down the list.',
+  blockingWarnings: 'Warnings that would block export (for example short rest after nights, or a conference-week shortfall of one shift). Lower is better. When Soft Rule Priority ranks coverage above rest or senior coverage, those warnings are counted in their own row below instead of here.',
+  belowMin: 'Shift slots with fewer people than the minimum coverage. Lower is better; zero means every shift meets its minimum.',
+  aboveMax: 'Shift slots with more people than the maximum coverage. Lower is better; zero means no shift is overstaffed.',
+  quality0: 'Coverage misses: the total number of missing people across all shifts and days, counted against each shift\'s minimum. Lower is better. (The order of this row and the next two follows your Soft Rule Priority setting.)',
+  quality1: 'Senior gaps: shifts that lack the required senior (PGY-level) mix. Lower is better.',
+  quality2: 'Rest compromises: places where someone works with less rest than the post-night rest rule wants. Lower is better.',
+  quality3: 'Fairness + shape: one combined points number for how fair and how tidy the schedule is. Lower is better. It is the last tie-breaker, so it only decides the result when every row above is equal. The points-per-unit breakdown shows what feeds it.',
+};
+
+// What feeds Fairness + shape: one line per FAIRNESS_AXIS_WEIGHTS key. Weights are read live so the
+// legend cannot drift from the scorer. Points = weight x raw amount of that axis.
+const FAIRNESS_AXIS_TEXT = {
+  underTargetTotal: 'Shifts still owed: each shift a resident is short of their target',
+  deficitSpread: 'Uneven workload: how much residents differ in the share of their target they have worked',
+  holidaySpread: 'Holiday spread: uneven holiday shifts between residents',
+  nightSpread: 'Night spread: uneven number of night shifts between residents',
+  weekendSpread: 'Weekend spread: uneven number of weekend days between residents',
+  nightShapePenalty: 'Night-run shape: night shifts split into extra or badly sized runs',
+  workShapePenalty: 'Work-streak shape: lone single days, two-day stubs and extra stretches beyond the minimum needed',
+  areaSpread: 'Area spread: too much of one resident\'s block in a single area',
+  varietyRunExcess: 'Same-shift runs: each day beyond the allowed run of the same shift in a row',
+  pairStackExcess: 'Same people stacked together: the same pair of residents repeatedly on the same shifts',
+  traumaRunPenalty: 'Trauma nights: each trauma night beyond the first in one night run',
+  secondRestDayPenalty: 'Second rest day: a run of 3+ nights followed by one rest day, then work',
+  asNeededUse: 'As-needed exceptions: each time an as-needed rule was broken to fill a minimum',
+};
+export function fairnessBreakdown() {
+  return Object.keys(FAIRNESS_AXIS_WEIGHTS).map(k => ({ key: k, weight: FAIRNESS_AXIS_WEIGHTS[k], text: FAIRNESS_AXIS_TEXT[k] || k }));
+}
+
+export const SCORE_READING_GUIDE = [
+  'Lower is better in every row.',
+  'A green check means Optimized is better than Current in that row; a red x means it is worse.',
+  'Rows are ranked from top to bottom. A better number in a higher row always wins, however much worse any lower row gets. It is not a weighted total.',
+  'Accept is only offered when the first row that differs is better.',
+];
+
 const num = v => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
 // Display helper: integers print as-is, other numbers round to 1 decimal (no trailing .0 artifacts).
