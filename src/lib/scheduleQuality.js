@@ -560,10 +560,12 @@ export const FAIRNESS_AXIS_WEIGHTS = {
   workShapePenalty: 0.5,
   areaSpread: 2,
   // Shift-variety soft rule (2026-11-22, lib/variety.js). Same existing slot (never a 5th): a run-excess
-  // DAY costs 3 (more than one areaSpread unit, less than a deficitSpread unit of 10 or an as-needed use of
-  // 40); a pair-stacking excess co-occurrence costs 1 (far more of them exist, so a larger weight would let
-  // pair-spreading dominate the slot). Solver mirror x50: varietyRun 150, pairStack 50.
-  varietyRunExcess: 3,
+  // DAY costs 10 (owner 2026-12-02, was 3: same as a deficitSpread unit, below an as-needed use of 40);
+  // a pair-stacking excess co-occurrence costs 1 (far more of them exist, so a larger weight would let
+  // pair-spreading dominate the slot). Solver mirror x50: varietyRun 500, pairStack 50.
+  // A fill-time same-shift penalty in score() was tried 2026-12-02 and dropped: every setting that cut
+  // runs also raised unfilled coverage on standard/realScale/conferenceBlock (coverage wins).
+  varietyRunExcess: 10,
   pairStackExcess: 1,
   traumaRunPenalty: 2,
   secondRestDayPenalty: 1,

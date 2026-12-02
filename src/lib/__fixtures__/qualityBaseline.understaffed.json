@@ -10,25 +10,25 @@
   "structuralErrors": 0,
   "underTargetErrors": 15,
   "quality": [
-    139.8,
+    138.6,
     0,
     0,
-    1515.6045315179263
+    1573.3474829389727
   ],
   "axes": {
     "underTargetTotal": 4,
-    "deficitSpread": 0.09368329281713819,
+    "deficitSpread": 0.09845994358858336,
     "holidaySpread": 0,
-    "nightSpread": 2.648306034354557,
-    "weekendSpread": 1.8694655959068769,
-    "nightShapePenalty": 77.2,
-    "workShapePenalty": 150.2,
-    "areaSpread": 56,
-    "varietyRunExcess": 19,
-    "pairStackExcess": 15.2,
+    "nightSpread": 2.5991991260745104,
+    "weekendSpread": 1.8419221866599735,
+    "nightShapePenalty": 86.4,
+    "workShapePenalty": 152,
+    "areaSpread": 53.4,
+    "varietyRunExcess": 17.6,
+    "pairStackExcess": 12.4,
     "traumaRunPenalty": 0,
-    "secondRestDayPenalty": 10.8,
-    "asNeededUse": 28.4
+    "secondRestDayPenalty": 11.8,
+    "asNeededUse": 26.8
   },
-  "unfilled": 139.8
+  "unfilled": 138.6
 }

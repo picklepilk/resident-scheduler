@@ -13,22 +13,22 @@
     0.2,
     0,
     0.2,
-    1057.3512750705636
+    1143.1813145931096
   ],
   "axes": {
-    "underTargetTotal": 63.8,
-    "deficitSpread": 0.02892871564976234,
+    "underTargetTotal": 64,
+    "deficitSpread": 0.028612370919337028,
     "holidaySpread": 0,
-    "nightSpread": 1.0000216856586082,
-    "weekendSpread": 1.090464450028568,
-    "nightShapePenalty": 243.6,
-    "workShapePenalty": 407.8,
-    "areaSpread": 50.2,
-    "varietyRunExcess": 10.2,
-    "pairStackExcess": 5.4,
+    "nightSpread": 0.9638453306667462,
+    "weekendSpread": 1.0780297249789819,
+    "nightShapePenalty": 246,
+    "workShapePenalty": 408.8,
+    "areaSpread": 52.4,
+    "varietyRunExcess": 10,
+    "pairStackExcess": 6,
     "traumaRunPenalty": 4.4,
-    "secondRestDayPenalty": 14.4,
-    "asNeededUse": 7.8
+    "secondRestDayPenalty": 14.8,
+    "asNeededUse": 8
   },
   "unfilled": 0.2
 }
