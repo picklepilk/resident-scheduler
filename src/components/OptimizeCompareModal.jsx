@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'; // React in scope for the classic JSX runtime under vitest
-import { formatQualityValue, changesGridModel } from '../lib/optimizeFlow.js';
+import { formatQualityValue, changesGridModel, QUALITY_HELP, SCORE_READING_GUIDE, fairnessBreakdown } from '../lib/optimizeFlow.js';
 
 // Before/after compare for "Optimize on a solver machine". Presentational only: the parent computes
 // rows (compareQuality) and diff (diffSchedules) from src/lib/optimizeFlow.js. Markup mirrors the
@@ -106,6 +106,8 @@ function CellList({ title, items, render, defaultOpen = false }) {
 }
 
 export default function OptimizeCompareModal({ open, machineName, rows = [], diff, remainingErrors = [], bestOf = null, stoppedEarly = null, note = null, residentName = id => id, shiftLabel = id => id, residentOrder = undefined, shiftClass = undefined, onAccept, onDiscard }) {
+  const [openHelp, setOpenHelp] = useState({});
+  const [guideOpen, setGuideOpen] = useState(false);
   const dialogRef = useRef(null);
   const acceptRef = useRef(null);
   const onDiscardRef = useRef(onDiscard);
@@ -182,17 +184,55 @@ export default function OptimizeCompareModal({ open, machineName, rows = [], dif
               </tr>
             </thead>
             <tbody>
-              {rows.map(r => (
-                <tr key={r.key} data-better={String(r.better)} className="border-t border-gray-100">
-                  <td className="py-1 text-gray-700">{r.label}</td>
-                  <td className="py-1 text-right tabular-nums text-gray-700">{formatQualityValue(r.before)}</td>
-                  <td className={`py-1 text-right tabular-nums ${toneClass(r.better)}`}>
-                    {formatQualityValue(r.after)}{r.better === true ? ' ✓' : r.better === false ? ' ✗' : ''}
-                  </td>
-                </tr>
-              ))}
+              {rows.map(r => {
+                const help = QUALITY_HELP[r.key];
+                const isOpen = !!openHelp[r.key];
+                return (
+                  <React.Fragment key={r.key}>
+                    <tr data-better={String(r.better)} className="border-t border-gray-100">
+                      <td className="py-1 text-gray-700">
+                        {r.label}
+                        {help && (
+                          <button type="button" aria-expanded={isOpen} aria-controls={`score-help-${r.key}`} aria-label={`What does ${r.label} mean?`}
+                            data-testid={`help-toggle-${r.key}`} onClick={() => setOpenHelp(o => ({ ...o, [r.key]: !o[r.key] }))}
+                            className="ml-1.5 inline-flex items-center justify-center w-6 h-6 text-xs rounded-full border border-gray-300 text-gray-600 hover:bg-gray-50 focus-visible:outline focus-visible:outline-2"
+                            style={{ outlineColor: 'var(--signal)' }}>?</button>
+                        )}
+                      </td>
+                      <td className="py-1 text-right tabular-nums text-gray-700">{formatQualityValue(r.before)}</td>
+                      <td className={`py-1 text-right tabular-nums ${toneClass(r.better)}`}>
+                        {formatQualityValue(r.after)}{r.better === true ? ' ✓' : r.better === false ? ' ✗' : ''}
+                      </td>
+                    </tr>
+                    {help && isOpen && (
+                      <tr>
+                        <td colSpan={3} className="pb-2">
+                          <div id={`score-help-${r.key}`} data-testid={`help-${r.key}`} className="rounded bg-gray-50 border border-gray-200 px-2 py-1.5 text-xs text-gray-700">
+                            <p>{help}</p>
+                            {r.key === 'quality3' && (
+                              <ul className="mt-1 list-disc pl-5" data-testid="fairness-breakdown">
+                                {fairnessBreakdown().map(b => <li key={b.key}>{b.text}: {formatQualityValue(b.weight)} {b.weight === 1 ? 'point' : 'points'} per unit</li>)}
+                              </ul>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })}
             </tbody>
           </table>
+          <div className="mt-2">
+            <button type="button" aria-expanded={guideOpen} aria-controls="score-reading-guide" data-testid="guide-toggle" onClick={() => setGuideOpen(o => !o)}
+              className="text-xs font-semibold text-gray-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 rounded"
+              style={{ outlineColor: 'var(--signal)' }}>{guideOpen ? '▾ ' : '▸ '}How to read these scores</button>
+            {guideOpen && (
+              <ul id="score-reading-guide" data-testid="reading-guide" className="mt-1 list-disc pl-5 text-xs text-gray-700">
+                {SCORE_READING_GUIDE.map((t, i) => <li key={i}>{t}</li>)}
+              </ul>
+            )}
+          </div>
 
           <ChangesGrid diff={d} residentOrder={residentOrder} residentName={residentName} shiftLabel={shiftLabel} shiftClass={shiftClass} />
 
