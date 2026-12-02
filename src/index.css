@@ -619,7 +619,6 @@ body {
   .dark .tri-optimize-trend--levelling { color: #FDE68A; }
 }
 @media screen {
-  .dark .tri-changes-sticky { background-color: #0F1B2D; color: #D6DEE9; border-color: #26364D; }
+  /* Sticky cells and "off" text reuse the existing .dark .bg-white / .text-gray-500 overrides. */
   .dark .tri-changes-toggle--on { background-color: #5FB6CC; color: #0B1422; }
-  .dark .tri-changes-off { color: #94A3B8; }
 }
