@@ -30,7 +30,7 @@ import { POD_THIRD_BODY_SHIFT_IDS, POD_CORE_CAP, getCoverageFor, shiftCoverageFo
 import { resolveJcDates, jcDatesInRange, isJcDate, isJcDateAnyAy } from './lib/journalClub.js';
 import { loggedDates, isLoggedDate, loggedDatesInRange, withLoggedDates, suggestFirstFridays, suggestFirstTuesdays, suggestWellnessWednesdays, ayInclusiveRange, materializeLegacyRuleDates, missingRuleDates } from './lib/ruleDates.js';
 import { computeTraumaSplitCapacity } from './lib/traumaSplitCapacity.js';
-import { computeSetupGaps, buildGapStamp, openStampedGaps, blockingGapCount } from './lib/setupReadiness.js';
+import { computeSetupGaps, buildGapStamp, openStampedGaps, blockingGapCount, inlineEditorKind, generatePrimaryLabel } from './lib/setupReadiness.js';
 import { describeCapacityGap, splitFairnessPoints } from './lib/structuralFloor.js';
 import { resolveHolidays, defaultUsHolidays, holidayDateSet, holidayDatesInRange, holidaysInRange, buildHolidayRoster } from './lib/holidays.js';
 import { resolveEligibilityList, eligibilityDiff, normalizeEligibilityOverride, isEligibilityDiffEmpty } from './lib/eligibilityOverrides.js';
@@ -3068,6 +3068,20 @@ function getMissingSpecialDayLists(allResidents, block, dayRules) {
   }
   const sd = block.specialDays || {};
   return SPECIAL_DAY_META.filter(m => relevantKeys.has(m.key) && (sd[m.key] || []).length === 0);
+}
+
+// The ONE writer for a Journal Club presenter (resident.jcPresentDates): used by the Dashboard
+// planner card and the Before You Generate popup. Returns a functional setEmRoster updater.
+export function jcPresenterRosterUpdater(ds, pgy, residentId) {
+  return prev => (prev || []).map(r => {
+    if (r.category !== 'EM_HOME' || r.pgy !== pgy) return r;
+    const has = (r.jcPresentDates || []).includes(ds);
+    const want = r.id === residentId;
+    if (has === want) return r;
+    return { ...r, jcPresentDates: want
+      ? [...(r.jcPresentDates || []), ds].sort()
+      : (r.jcPresentDates || []).filter(d => d !== ds) };
+  });
 }
 
 // Extracted from JournalClubPlanner's inline presenter filter so the readiness gate can't drift
@@ -12699,15 +12713,7 @@ export function DashboardTab({ block, updateBlock, updateBlockTracked, allReside
   // resident.jcPresentDates field the profile chip editor does — one source of truth, no new
   // state. Functional updater + id matching on purpose: this component renders from the derived
   // allResidents memo, so building the next roster from that would drop concurrent roster edits.
-  const assignJcPresenter = (ds, pgy, residentId) => setEmRoster(prev => (prev || []).map(r => {
-    if (r.category !== 'EM_HOME' || r.pgy !== pgy) return r;
-    const has = (r.jcPresentDates || []).includes(ds);
-    const want = r.id === residentId;
-    if (has === want) return r;
-    return { ...r, jcPresentDates: want
-      ? [...(r.jcPresentDates || []), ds].sort()
-      : (r.jcPresentDates || []).filter(d => d !== ds) };
-  }));
+  const assignJcPresenter = (ds, pgy, residentId) => setEmRoster(jcPresenterRosterUpdater(ds, pgy, residentId));
   // LOGGED First Fridays only (never derived -- see lib/ruleDates.js); the card greys out when the
   // rule is off in Day Rules, and nudges when it is on but nothing is logged for this block.
   const firstFridays = loggedDatesInRange('firstFriday', ayConf, block.startDate, block.endDate);
@@ -18073,7 +18079,7 @@ const NOOP_UPDATE = () => {};
 // light-on-navy colour remaps never touch the menu). Null until the header mounts the slots.
 const GenSlotContext = React.createContext({ button: null, menu: null });
 
-function ScheduleGrid({ liveSetup, onNavigateFix, allResidents, block, updateBlock, updateBlockTracked, onUndo, onRedo, canUndo, canRedo, eligOverrides, appSettings, setAppSettings, dayRules, coverage, blocksHistory, showToast, pendingByResident, schedulableCount, blockSaveState, ayConf, issues, sickCallRequest, onConsumeSickCallRequest, onCreatePlaygroundFromSolve, demoMode, solverRunTarget, setSolverRunTarget, viewer, onSaveSolverTestFile, readOnly = false }) {
+function ScheduleGrid({ liveSetup, onNavigateFix, updateAyData, setEmRoster, allResidents, block, updateBlock, updateBlockTracked, onUndo, onRedo, canUndo, canRedo, eligOverrides, appSettings, setAppSettings, dayRules, coverage, blocksHistory, showToast, pendingByResident, schedulableCount, blockSaveState, ayConf, issues, sickCallRequest, onConsumeSickCallRequest, onCreatePlaygroundFromSolve, demoMode, solverRunTarget, setSolverRunTarget, viewer, onSaveSolverTestFile, readOnly = false }) {
   // readOnly (peek view of a non-active block): every mutator is a no-op even if some path is missed
   // below; the visible edit controls are also hidden/disabled at their own sites.
   if (readOnly) { updateBlock = NOOP_UPDATE; updateBlockTracked = NOOP_UPDATE; setAppSettings = NOOP_UPDATE; }
@@ -18175,6 +18181,7 @@ function ScheduleGrid({ liveSetup, onNavigateFix, allResidents, block, updateBlo
   // partial-regenerate confirm modal — same inputs, same warnings either way, so one memo gated on
   // "either confirm modal is open" replaces what used to be two identical memos.
   const generateReadiness = useMemo(() => {
+    if (confirmGenerate) return checkGenerateReadiness({ allResidents, block, dayRules, ayConf, eligOverrides, appSettings, coverage, blocksHistory, mode: 'fill', pendingByResident });
     if (confirmRegen) return checkGenerateReadiness({ allResidents, block, dayRules, ayConf, eligOverrides, appSettings, coverage, blocksHistory, mode: 'clear', pendingByResident });
     if (confirmPartialRegen) return checkGenerateReadiness({
       allResidents, block, dayRules, ayConf, eligOverrides, appSettings, coverage, blocksHistory, pendingByResident,
@@ -18182,7 +18189,7 @@ function ScheduleGrid({ liveSetup, onNavigateFix, allResidents, block, updateBlo
       rangeStart: confirmPartialRegen.start, rangeEnd: confirmPartialRegen.end,
     });
     return { messages: [], gaps: [], blockingGapCount: 0, keptViolations: { fixable: [], locked: [] } };
-  }, [confirmRegen, confirmPartialRegen, allResidents, block, dayRules, ayConf, eligOverrides, appSettings, coverage, blocksHistory, pendingByResident]);
+  }, [confirmGenerate, confirmRegen, confirmPartialRegen, allResidents, block, dayRules, ayConf, eligOverrides, appSettings, coverage, blocksHistory, pendingByResident]);
   // What-If Optimization Sweep — see runOptimizationSweep. sweepResult/sweepRunning/sweepOpen are
   // ephemeral (not persisted, not part of the block) — a fresh Generate/Regenerate invalidates any
   // prior sweep result since it no longer describes "vs the current schedule".
@@ -19945,17 +19952,27 @@ function ScheduleGrid({ liveSetup, onNavigateFix, allResidents, block, updateBlo
   const genConfirmSpec = confirmGenerate
     ? {
         title: 'Before You Generate',
-        note: confirmGenerate.blockingGapCount > 0
+        note: generateReadiness.blockingGapCount > 0
           ? "Some manual per-block dates haven't been entered yet — Generate will still fill every slot it can, but rules that depend on these dates may not apply correctly."
           : null,
-        messages: confirmGenerate.messages,
-        gaps: confirmGenerate.gaps,
-        pressure: confirmGenerate.pressure,
+        // Live (re-derived while the popup is open) so inline edits resolve gaps; kept-cell data stays
+        // the snapshot taken at open time.
+        messages: generateReadiness.messages,
+        // Inline-editable gaps that were open when the popup opened stay listed (marked resolved) so
+        // the editor does not vanish under the chief's cursor after the first date is added.
+        gaps: (() => {
+          const live = generateReadiness.gaps;
+          const liveIds = new Set(live.map(g => g.id));
+          const done = (confirmGenerate.gaps || []).filter(g => !liveIds.has(g.id) && inlineEditorKind(g))
+            .map(g => ({ ...g, severity: 'resolved' }));
+          return done.length ? [...live, ...done] : live;
+        })(),
+        pressure: generateReadiness.pressure,
         keptViolations: confirmGenerate.keptViolations,
         onFixAndGenerate: () => clearViolatorsThenGenerate(confirmGenerate.keptViolations.fixable,
           cleared => runGenerate(false, cleared, confirmGenerate.deepSolve)),
         onCancel: () => setConfirmGenerate(null),
-        primaryLabel: 'Generate Anyway',
+        primaryLabel: generatePrimaryLabel(generateReadiness.blockingGapCount),
         primaryVariant: 'primary',
         onPrimary: () => runGenerate(false, undefined, confirmGenerate.deepSolve, 'generate'),
       }
@@ -20458,7 +20475,13 @@ function ScheduleGrid({ liveSetup, onNavigateFix, allResidents, block, updateBlo
             {genConfirmSpec.note && (
               <p className="text-sm text-gray-600">{genConfirmSpec.note}</p>
             )}
-            <ReadinessWarningPanel messages={genConfirmSpec.messages} gaps={genConfirmSpec.gaps} pressure={genConfirmSpec.pressure} onFix={t => { genConfirmSpec.onCancel(); onNavigateFix && onNavigateFix(t); }}/>
+            <ReadinessWarningPanel messages={genConfirmSpec.messages} gaps={genConfirmSpec.gaps} pressure={genConfirmSpec.pressure} onFix={t => { genConfirmSpec.onCancel(); onNavigateFix && onNavigateFix(t); }}
+              renderInline={updateAyData && setEmRoster ? g => (
+                <GapInlineEditor gap={g} block={block} ayConf={ayConf} dayRules={dayRules} blocksHistory={blocksHistory} allResidents={allResidents}
+                  onSpecialDays={(field, dates) => updateBlock(b => ({ ...b, specialDays: { ...(b.specialDays || {}), [field]: dates } }))}
+                  onAyConf={conf => updateAyData(block.academicYear, conf)}
+                  onAssignJc={(ds, pgy, id) => setEmRoster(jcPresenterRosterUpdater(ds, pgy, id))}/>
+              ) : undefined}/>
             <KeptCellViolationsPanel violations={genConfirmSpec.keptViolations} onFixAndGenerate={genConfirmSpec.onFixAndGenerate}/>
             <div className="flex justify-end gap-2">
               <Button variant="ghost" onClick={genConfirmSpec.onCancel}>Cancel</Button>
@@ -20736,14 +20759,14 @@ function ScheduleGrid({ liveSetup, onNavigateFix, allResidents, block, updateBlo
 // offers Cancel or an explicit override, matching ShiftPickerModal's "Assign Anyway" philosophy.
 // Shared by the pre-Generate readiness modal and the Clear & Regenerate confirm modal — same
 // red warning-panel style as DragConfirmModal's violation list below.
-function ReadinessWarningPanel({ messages, gaps, pressure, onFix }) {
+export function ReadinessWarningPanel({ messages, gaps, pressure, onFix, renderInline }) {
   const pressureLine = pressure && pressure.level
     ? <p className="text-xs text-gray-600 mb-3" data-testid="pressure-line">Demand vs supply: {pressure.level} ({Math.round(pressure.ratio * 100)}%) -- targets {pressure.demand} vs {pressure.supply} slots of capacity.{pressure.excess > 0 ? ` Targets exceed available shifts by ${pressure.excess}.` : ''}</p>
     : null;
   if (gaps && gaps.length) return (<>
     <div className={`${gaps.some(g => g.severity === 'blocking') ? 'bg-red-50 border-red-200' : 'bg-amber-50 border-amber-200'} border rounded-lg p-3 mb-3`} data-testid="readiness-gaps">
       <div className={`flex items-center gap-1.5 ${gaps.some(g => g.severity === 'blocking') ? 'text-red-700' : 'text-amber-700'} font-medium text-sm mb-1`}><AlertCircle size={13}/> {gaps.some(g => g.severity === 'blocking') ? 'Setup needs attention' : 'Setup notes'} ({gaps.length})</div>
-      <SetupGapRows gaps={gaps} onFix={onFix}/>
+      <SetupGapRows gaps={gaps} onFix={onFix} renderInline={renderInline}/>
     </div>
     {pressureLine}
   </>);
@@ -20760,32 +20783,100 @@ function ReadinessWarningPanel({ messages, gaps, pressure, onFix }) {
 const SETUP_TAB_LABELS = { dashboard: 'Dashboard', em: 'EM Residents', offservice: 'Off-Service', requests: 'Requests', rules: 'Rules', schedule: 'Schedule' };
 
 // Gap rows shared by the pre-Generate modal, the incomplete-setup banner, and the Dashboard strip.
-function SetupGapRows({ gaps, onFix }) {
+function SetupGapRows({ gaps, onFix, renderInline }) {
   return (
     <ul className="space-y-1.5">
       {gaps.map(g => (
         <li key={g.id} className="text-xs ml-1">
           <div className="flex items-start gap-1.5">
-            {g.severity === 'blocking'
+            {g.severity === 'resolved'
+              ? <Check size={12} className="text-green-600 mt-0.5 shrink-0" aria-label="Resolved"/>
+              : g.severity === 'blocking'
               ? <AlertCircle size={12} className="text-red-600 mt-0.5 shrink-0" aria-label="Blocking"/>
               : <AlertTriangle size={12} className="text-amber-600 mt-0.5 shrink-0" aria-label="Advisory"/>}
             <div className="min-w-0 flex-1">
-              <div className="font-medium text-gray-800">{g.label}</div>
-              <div className="text-gray-600">{g.detail}</div>
-              {g.suppresses && g.suppresses.length > 0 && (
+              <div className={`font-medium ${g.severity === 'resolved' ? 'text-green-700' : 'text-gray-800'}`}>{g.label}{g.severity === 'resolved' ? ' (resolved)' : ''}</div>
+              {g.severity !== 'resolved' && <div className="text-gray-600">{g.detail}</div>}
+              {g.severity !== 'resolved' && g.suppresses && g.suppresses.length > 0 && (
                 <div className="text-gray-500 italic">Not checked while missing: {g.suppresses.join(', ')}</div>
               )}
             </div>
-            {onFix && g.fixTarget && (
+            {onFix && g.fixTarget && g.severity !== 'resolved' && (
               <button type="button" onClick={() => onFix(g.fixTarget)}
                 className="shrink-0 text-xs px-2 py-0.5 rounded border border-blue-300 text-blue-700 bg-white hover:bg-blue-50">
                 Fix in {SETUP_TAB_LABELS[g.fixTarget.tab] || g.fixTarget.tab}
               </button>
             )}
           </div>
+          {renderInline && renderInline(g)}
         </li>
       ))}
     </ul>
+  );
+}
+
+// Inline editor under a gap row in the Before You Generate popup. Reuses SpecialDaysList /
+// LoggedDatesList (the Dashboard's own editors) and writes through the same updaters the Dashboard
+// uses (block.specialDays via updateBlock, ayData via updateAyData, resident.jcPresentDates via the
+// roster updater). `inlineEditorKind` (lib/setupReadiness.js) decides which gaps get one.
+export function GapInlineEditor({ gap, block, ayConf = {}, dayRules, blocksHistory, allResidents, onSpecialDays, onAyConf, onAssignJc }) {
+  const k = inlineEditorKind(gap);
+  if (!k) return null;
+  const wrap = 'mt-2 ml-5 p-2 rounded border border-gray-200 bg-white max-w-full overflow-x-auto';
+  if (k.kind === 'specialDays') {
+    const meta = {
+      codeBlueDays: { label: 'IM Code Blue Days', hint: 'IM resident off night before + day of', chipClass: 'bg-red-100 text-red-700 border border-red-200' },
+      procDays: { label: 'BAMC Procedure Days', hint: 'BAMC resident off night before + day of (may work night-of if critical)', chipClass: 'bg-blue-100 text-blue-700 border border-blue-200' },
+      anesDays: { label: 'Anesthesia US Days', hint: 'Anesthesia resident off these days', chipClass: 'bg-purple-100 text-purple-700 border border-purple-200' },
+    }[k.key];
+    return (
+      <div className={wrap} data-testid={`inline-${gap.id}`}>
+        <SpecialDaysList label={meta.label} hint={meta.hint} dates={(block.specialDays || {})[k.key] || []}
+          onUpdate={d => onSpecialDays(k.key, d)} chipClass={meta.chipClass}/>
+      </div>
+    );
+  }
+  if (k.kind === 'ruleDates') {
+    const ay = block.academicYear || '';
+    const range = ayInclusiveRange(ay);
+    const dates = loggedDates(k.ruleKey, ayConf, k.sub);
+    const onChange = next => onAyConf(withLoggedDates(ayConf, k.ruleKey, next, k.sub));
+    let props;
+    if (k.ruleKey === 'journalClub') {
+      props = { label: `Journal Club -- ${ay}`, hint: 'Log each Journal Club date (18:00-21:00). Use Suggest to propose first Tuesdays.',
+        suggestBlock: suggestFirstTuesdays(block.startDate, block.endDate), suggestYear: range ? suggestFirstTuesdays(range.start, range.end) : [],
+        chipClass: 'bg-violet-50 text-violet-700 border-violet-200' };
+    } else if (k.ruleKey === 'firstFriday') {
+      props = { label: `First Fridays -- ${ay}`, hint: 'Anesthesia is blocked the whole day on each logged date. Use Suggest to propose the first Friday of each month.',
+        suggestBlock: suggestFirstFridays(block.startDate, block.endDate), suggestYear: range ? suggestFirstFridays(range.start, range.end) : [],
+        chipClass: 'bg-purple-50 text-purple-700 border-purple-200' };
+    } else {
+      const ord = wellnessOrdinalForPgy(k.sub, dayRules);
+      const starts = [...new Set([block.startDate, ...(blocksHistory || []).filter(b => b && b.academicYear === block.academicYear).map(b => b.startDate)].filter(Boolean))];
+      props = { label: `PGY-${k.sub} Wellness Wednesdays -- ${ay}`,
+        hint: ord != null ? `PGY-${k.sub} EM Home is off day/eve on each logged date. Suggest proposes the ${ORDINAL_WORD[ord] || `${ord}th`} Wednesday on/after each block start.` : `No Wellness Wednesday rule for PGY-${k.sub} in Day Rules.`,
+        suggestBlock: ord != null ? suggestWellnessWednesdays([block.startDate], ord) : [], suggestYear: ord != null ? suggestWellnessWednesdays(starts, ord) : [],
+        chipClass: 'bg-violet-50 text-violet-700 border-violet-200' };
+    }
+    return (
+      <div className={wrap} data-testid={`inline-${gap.id}`}>
+        <LoggedDatesList {...props} dates={dates} onChange={onChange}/>
+      </div>
+    );
+  }
+  // jcPresenter: pick one eligible EM Home resident of that PGY for the date.
+  const pool = allResidents.filter(r => r.category === 'EM_HOME' && r.pgy === k.pgy);
+  const presenters = jcPresentersFor(pool, k.dateStr, k.pgy);
+  return (
+    <div className={wrap} data-testid={`inline-${gap.id}`}>
+      <select aria-label={`PGY-${k.pgy} presenter for ${formatDisplayDate(k.dateStr)}`}
+        value={presenters.length === 1 ? presenters[0].id : ''}
+        onChange={e => onAssignJc(k.dateStr, k.pgy, e.target.value || null)}
+        className="text-xs border border-gray-300 rounded px-1.5 py-1 bg-white max-w-full focus:outline-none focus:ring-1 focus:ring-primary">
+        <option value="">Choose presenter</option>
+        {pool.map(r => <option key={r.id} value={r.id}>{r.lastName}, {r.firstName}</option>)}
+      </select>
+    </div>
   );
 }
 
@@ -29178,7 +29269,7 @@ export default function ResidentScheduler({ viewer } = {}) {
                 onDismiss={() => uiPrefsApi.markBlockSeen(block.id || '_current')}/>
             </div>
           )}
-          {tab==='schedule' && !peekBlock && <ScheduleGrid onSaveSolverTestFile={requestSolverTestFile} allResidents={allResidents} block={block} updateBlock={updateBlock} updateBlockTracked={updateBlockTracked} onUndo={undoSchedule} onRedo={redoSchedule} canUndo={undoStack.length>0} canRedo={redoStack.length>0} eligOverrides={eligOverrides} appSettings={appSettings} setAppSettings={setAppSettings} dayRules={dayRules} coverage={coverage} blocksHistory={blocksHistory} showToast={showToast} pendingByResident={pendingByResident} schedulableCount={schedulableCount} blockSaveState={blockSaveState} ayConf={currentAyConf} issues={issues} liveSetup={liveSetup} onNavigateFix={navigateToFix} sickCallRequest={sickCallRequest} onConsumeSickCallRequest={()=>setSickCallRequest(null)}
+          {tab==='schedule' && !peekBlock && <ScheduleGrid updateAyData={updateAyData} setEmRoster={setEmRoster} onSaveSolverTestFile={requestSolverTestFile} allResidents={allResidents} block={block} updateBlock={updateBlock} updateBlockTracked={updateBlockTracked} onUndo={undoSchedule} onRedo={redoSchedule} canUndo={undoStack.length>0} canRedo={redoStack.length>0} eligOverrides={eligOverrides} appSettings={appSettings} setAppSettings={setAppSettings} dayRules={dayRules} coverage={coverage} blocksHistory={blocksHistory} showToast={showToast} pendingByResident={pendingByResident} schedulableCount={schedulableCount} blockSaveState={blockSaveState} ayConf={currentAyConf} issues={issues} liveSetup={liveSetup} onNavigateFix={navigateToFix} sickCallRequest={sickCallRequest} onConsumeSickCallRequest={()=>setSickCallRequest(null)}
             onCreatePlaygroundFromSolve={createPlaygroundFromSolve} demoMode={demoMode} solverRunTarget={solverRunTarget} setSolverRunTarget={setSolverRunTarget} viewer={viewer}/>}
           {tab==='rules' && <RulesTab allResidents={allResidents} block={block} eligOverrides={eligOverrides} appSettings={appSettings} setAppSettings={setAppSettings} dayRules={dayRules} setDayRules={setDayRules} coverage={coverage} setCoverage={setCoverage}/>}
           {tab==='validation' && <ValidationTab issues={issues} block={block} appSettings={appSettings} allResidents={allResidents} blocksHistory={blocksHistory} ayConf={currentAyConf} coverage={coverage} eligOverrides={eligOverrides} dayRules={dayRules} updateBlockTracked={updateBlockTracked} showToast={showToast}/>}
