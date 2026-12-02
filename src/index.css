@@ -669,3 +669,25 @@ body {
   .dark .acm-none { background: rgba(148, 163, 184, 0.18); color: #94A3B8; }
   .dark .acm-seg button[aria-pressed="true"] { background: #5FB6CC; color: #0B1422; }
 }
+
+/* Optimize status chip (header) + sticky progress pill. Solid colours, no alpha; Triage signal in small doses. */
+.tri-optimize-pill { background: #EEF4F6; }
+.tri-optimize-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 34rem; min-width: 0; padding: 4px 10px; border-radius: 9999px; border: 1px solid #155E75; background: #E3EEF1; color: #155E75; font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.tri-optimize-chip:focus-visible { outline: 2px solid #155E75; outline-offset: 2px; }
+.tri-optimize-chip-x { border: 0; background: transparent; color: #155E75; font-size: 16px; line-height: 1; padding: 2px 6px; cursor: pointer; }
+.tri-optimize-dot { flex: none; width: 8px; height: 8px; border-radius: 9999px; background: #155E75; }
+.tri-optimize-dot--done { background: #166534; }
+.tri-optimize-dot--idle { background: #6B7280; }
+@media (prefers-reduced-motion: no-preference) {
+  .tri-optimize-chip .tri-optimize-dot:not(.tri-optimize-dot--done):not(.tri-optimize-dot--idle) { animation: tri-optimize-pulse 1.4s ease-in-out infinite; }
+}
+@keyframes tri-optimize-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@media screen {
+  .dark .tri-optimize-pill { background: #1B2A44; }
+  .dark .tri-optimize-chip { background: #26395A; color: #D5DFEC; border-color: #5FB6CC; }
+  .dark .tri-optimize-chip:focus-visible { outline-color: #5FB6CC; }
+  .dark .tri-optimize-chip-x { color: #D5DFEC; }
+  .dark .tri-optimize-dot { background: #5FB6CC; }
+  .dark .tri-optimize-dot--done { background: #86EFAC; }
+  .dark .tri-optimize-dot--idle { background: #9CA3AF; }
+}

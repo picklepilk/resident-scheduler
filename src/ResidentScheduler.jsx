@@ -60,9 +60,10 @@ import OptimizeCompareModal from './components/OptimizeCompareModal.jsx';
 import OptimizeScopeControls from './components/OptimizeScopeControls.jsx';
 import { normalizeScope, scopeBudgetSeconds, scopeLabel, scopeOutcome } from './lib/optimizeScope.js';
 import OptimizeProgressPanel from './components/OptimizeProgressPanel.jsx';
+import OptimizeStatusChip from './components/OptimizeStatusChip.jsx';
 import { changedResidentDays, mergeEditsIntoResult, editsPreserved, repolishScope, editsNoticeText, repolishLabel, REPOLISH_CONFLICT_TOAST } from './lib/optimizeRepolish.js';
 import RuleClarificationsTab from './components/RuleClarificationsTab.jsx';
-import { trackOptimizeProgress } from './lib/optimizeProgress.js';
+import { trackOptimizeProgress, describeOptimizeNow, formatTimeLeft, optimizeTabTitle } from './lib/optimizeProgress.js';
 import { submitSolveJob, pollSolveJob, cancelSolveJob, stopSolveJob, solveViaJob } from './lib/solverJobs.js';
 import { needsManualReview, manualReviewTooltip, manualReviewLabel } from "./lib/manualReview.js";
 import {
@@ -20127,7 +20128,8 @@ function ScheduleGrid({ liveSetup, onNavigateFix, updateAyData, setEmRoster, all
           prototype scope) — z-ladder/overlay machinery is reserved for things that must stay
           visible over the grid itself. */}
       {!readOnly && longSolveJob?.jobId && (
-        <div className="no-print mb-3 flex items-center gap-3 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 flex-wrap" role="status" aria-live="polite">
+        <div id="optimize-progress-pill" tabIndex={-1} data-testid="optimize-progress-pill"
+          className={`no-print mb-3 flex items-center gap-3 rounded-lg border border-primary/30 tri-optimize-pill px-3 py-2 flex-wrap ${longSolveSpinning ? 'sticky top-0 z-40 shadow-sm' : ''}`} role="status" aria-live="polite">
           <RefreshCw size={16} className={`flex-none text-primary ${longSolveSpinning ? 'animate-spin' : ''}`}/>
           <span className="text-xs font-medium text-foreground">
             {longSolveStatus === 'lost'
@@ -20144,6 +20146,15 @@ function ScheduleGrid({ liveSetup, onNavigateFix, updateAyData, setEmRoster, all
               ? `${repolishLabel(longSolveJob.repolish.changed.length)} Keep this tab open; do not edit the grid meanwhile.`
               : `Optimizing${longSolveJob.jobs?.length > 1 ? ` best of ${longSolveJob.jobs.length}` : ''} on ${longSolveJob.usingLocal ? 'this computer' : (longSolveJob.machineName || 'the cloud optimizer')} · ${Math.floor(longSolveElapsedSec / 60)}:${String(longSolveElapsedSec % 60).padStart(2, '0')} / ${Math.round((longSolveJob.budgetSeconds || 0) / 60)} min. ${longSolveJob.scope ? `Only ${scopeLabel(longSolveJob.scope)} can change` : 'Only locked cells are pinned'}; you can keep working.`}
           </span>
+          {longSolveSpinning && !longSolveJob.repolish && (() => {
+            const now = describeOptimizeNow(longSolveStatus && longSolveStatus !== 'lost' ? longSolveStatus.progress : null, { status: longSolveStatus && longSolveStatus !== 'lost' ? longSolveStatus.status : 'running' });
+            const left = formatTimeLeft(now.timeLeftSeconds);
+            return (
+              <div className="basis-full text-sm font-semibold text-foreground" data-testid="optimize-now-sentence">
+                {now.stepIndex >= 0 ? `Step ${now.stepIndex + 1} of ${now.stepCount}: ` : ''}{now.sentence}{left ? <span className="font-normal text-muted-foreground"> · {left} left</span> : null}
+              </div>
+            );
+          })()}
           {longSolveSpinning && (
             <div className="basis-full"><RunLocationPanel stage="solver" claim={longSolveJob.usingLocal ? 'this-computer' : 'cloud'}
               runner={longSolveStatus?.progress?.runner || (longSolveJob.usingLocal ? null : getCachedRunner(longSolveJob.solverTargetUrl))}/></div>
@@ -27170,6 +27181,24 @@ export default function ResidentScheduler({ viewer } = {}) {
     setSickCallRequest({ residentId: residentId || '', dates: dates || [], nonce: uuid() });
     setTab('schedule');
   }
+  // Optimize status chip (header): tab title + "open the progress panel" navigation. The chip polls the persisted job itself.
+  const [optimizeChipStatus, setOptimizeChipStatus] = useState({ state: null, stepIndex: -1, stepCount: 0 });
+  const baseTitleRef = useRef(null);
+  useEffect(() => {
+    if (baseTitleRef.current == null) baseTitleRef.current = document.title;
+    document.title = optimizeTabTitle(baseTitleRef.current, optimizeChipStatus.state, optimizeChipStatus.stepIndex, optimizeChipStatus.stepCount);
+  }, [optimizeChipStatus]);
+  useEffect(() => () => { if (baseTitleRef.current != null) document.title = baseTitleRef.current; }, []);
+  function openOptimizeProgress() {
+    setTab('schedule');
+    // ScheduleGrid mounts on the next render; wait for the pill, then scroll to it and focus it.
+    let tries = 0;
+    const t = setInterval(() => {
+      const el = document.getElementById('optimize-progress-pill');
+      if (el) { clearInterval(t); el.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' }); el.focus?.({ preventScroll: true }); }
+      else if (++tries > 20) clearInterval(t);
+    }, 100);
+  }
   const [navOpen, setNavOpen] = useState(false); // below-md sidebar drawer; ignored at md+
   const [toast, setToast] = useState(null);
   // Toast history (P4 UI polish): a toast auto-dismisses after 5s with no way to re-read it — this
@@ -29024,6 +29053,7 @@ export default function ResidentScheduler({ viewer } = {}) {
                 </>
               )}
             </div>
+            <OptimizeStatusChip getToken={AUTH_ENABLED ? getAccessTokenBounded : null} onStatus={setOptimizeChipStatus} onOpen={openOptimizeProgress}/>
             {/* Generate split button. On the Schedule tab ScheduleGrid portals its own button (same
                 handlers) into this slot; on other block tabs the plain button jumps to Schedule. */}
             {BLOCK_SCOPED_TABS.has(tab) && !peekBlock && (tab === 'schedule'
