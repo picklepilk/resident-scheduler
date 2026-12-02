@@ -132,3 +132,29 @@ export function openStampedGaps(stamp, liveGaps) {
 }
 
 export function blockingGapCount(gaps) { return (gaps || []).filter(g => g.severity === 'blocking').length; }
+
+// Which gaps the "Before You Generate" popup can fix in place. Pure id parsing so the popup and the
+// tests agree. Returns null for kinds that keep only their "Fix in <tab>" button.
+//   { kind:'specialDays', key }                 id `specialDays:<listKey>`
+//   { kind:'ruleDates', ruleKey, sub }          id `ruleDates:<ruleKey>[:<pgy>]`
+//   { kind:'jcPresenter', dateStr, pgy }        id `jcPresenter:<date>:<pgy>`
+const INLINE_SPECIAL_KEYS = new Set(['codeBlueDays', 'procDays', 'anesDays']);
+const INLINE_RULE_KEYS = new Set(['firstFriday', 'wellnessWednesday', 'journalClub']);
+export function inlineEditorKind(gap) {
+  const id = gap && typeof gap.id === 'string' ? gap.id : '';
+  const p = id.split(':');
+  if (p[0] === 'specialDays' && p.length === 2 && INLINE_SPECIAL_KEYS.has(p[1])) return { kind: 'specialDays', key: p[1] };
+  if (p[0] === 'ruleDates' && (p.length === 2 || p.length === 3) && INLINE_RULE_KEYS.has(p[1])) {
+    let sub;
+    if (p.length === 3) { sub = Number(p[2]); if (![1, 2, 3].includes(sub)) return null; }
+    if (p[1] === 'wellnessWednesday' && sub == null) return null;
+    return { kind: 'ruleDates', ruleKey: p[1], sub };
+  }
+  if (p[0] === 'jcPresenter' && p.length === 3 && validDate(p[1]) && [1, 2, 3].includes(Number(p[2]))) {
+    return { kind: 'jcPresenter', dateStr: p[1], pgy: Number(p[2]) };
+  }
+  return null;
+}
+
+// Primary-button label for the Before You Generate popup: plain "Generate" once nothing blocks.
+export function generatePrimaryLabel(blockingCount) { return blockingCount > 0 ? 'Generate Anyway' : 'Generate'; }

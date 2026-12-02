@@ -68,3 +68,25 @@ describe('stamp helpers', () => {
     expect(openStampedGaps({ gaps: 'junk' }, [{ id: 'b' }])).toEqual([]);
   });
 });
+
+import { inlineEditorKind, generatePrimaryLabel } from './setupReadiness.js';
+describe('inlineEditorKind', () => {
+  it('parses the three inline kinds', () => {
+    expect(inlineEditorKind({ id: 'specialDays:codeBlueDays' })).toEqual({ kind: 'specialDays', key: 'codeBlueDays' });
+    expect(inlineEditorKind({ id: 'ruleDates:firstFriday' })).toEqual({ kind: 'ruleDates', ruleKey: 'firstFriday', sub: undefined });
+    expect(inlineEditorKind({ id: 'ruleDates:wellnessWednesday:2' })).toEqual({ kind: 'ruleDates', ruleKey: 'wellnessWednesday', sub: 2 });
+    expect(inlineEditorKind({ id: 'ruleDates:journalClub' })).toMatchObject({ kind: 'ruleDates', ruleKey: 'journalClub' });
+    expect(inlineEditorKind({ id: 'jcPresenter:2026-07-07:3' })).toEqual({ kind: 'jcPresenter', dateStr: '2026-07-07', pgy: 3 });
+  });
+  it('returns null for other or malformed ids', () => {
+    for (const id of ['holidaysMissing', 'conferencesMissing', 'ruleDatesUnmigrated', 'resident:5', 'offServiceRanges:x',
+      'specialDays:bogus', 'ruleDates:wellnessWednesday', 'ruleDates:wellnessWednesday:9', 'jcPresenter:nope:1', 'jcPresenter:2026-07-07:4', 'blockDates'])
+      expect(inlineEditorKind({ id })).toBeNull();
+    expect(inlineEditorKind(null)).toBeNull();
+    expect(inlineEditorKind({})).toBeNull();
+  });
+  it('label flips when nothing blocks', () => {
+    expect(generatePrimaryLabel(2)).toBe('Generate Anyway');
+    expect(generatePrimaryLabel(0)).toBe('Generate');
+  });
+});
