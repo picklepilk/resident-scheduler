@@ -34,6 +34,7 @@ import { computeSetupGaps, buildGapStamp, openStampedGaps, blockingGapCount, inl
 import { describeCapacityGap, splitFairnessPoints } from './lib/structuralFloor.js';
 import { resolveHolidays, defaultUsHolidays, holidayDateSet, holidayDatesInRange, holidaysInRange, buildHolidayRoster } from './lib/holidays.js';
 import { resolveEligibilityList, eligibilityDiff, normalizeEligibilityOverride, isEligibilityDiffEmpty } from './lib/eligibilityOverrides.js';
+import { ResidentBadge, ResidentBadgeLegend } from './components/ResidentBadge.jsx';
 import { splitCsvLine, splitName, matchCategory, parseRosterText, parseDateRangeInAY, CATEGORIES, CAT_MAP, normalizeToken, DATE_RANGE_RE } from './lib/parse.js';
 import { stripNameSuffix, nameTokenSet, tokensIntersect, matchRosterByName } from './lib/nameMatch.js';
 import { normalizeVarietyRule, varietyStats, DEFAULT_VARIETY_RULE, VARIETY_MAX_VALUE } from './lib/variety.js';
@@ -21203,9 +21204,11 @@ function ResidentCardsView({ grouped, sched, dates, appSettings, ayConf, violMap
 const CALENDAR_TIME_OF_DAY_ORDER = ['day','swing','eve','night'];
 const CALENDAR_TIME_OF_DAY_LABEL = { day:'D', swing:'S', eve:'E', night:'N' };
 
-function ScheduleCalendarView({ dates, residents, sched, coverageByDate, areaFilter, onChipClick, jcDaySet }) {
+export function ScheduleCalendarView({ dates, residents, sched, coverageByDate, areaFilter, onChipClick, jcDaySet }) {
   const weekRows = useMemo(()=>buildWeekRows(dates), [dates]);
   return (
+    <>
+    <ResidentBadgeLegend/>
     <div className="border border-gray-200 rounded-xl overflow-hidden shadow-sm">
       <div className="overflow-x-auto schedule-scroll">
         <div style={{minWidth: 1100}}>
@@ -21266,7 +21269,7 @@ function ScheduleCalendarView({ dates, residents, sched, coverageByDate, areaFil
                             <button key={`${r.id}_${sid}`} onClick={()=>onChipClick(r, ds)}
                               className={`block w-full text-[10px] font-medium px-1 py-0.5 rounded truncate text-left ${SHIFT_MAP[sid]?.chip}`}
                               title={`${sid} — ${r.lastName}, ${r.firstName}`}>
-                              {sid} · {r.lastName}
+                              {sid} · {r.lastName}<ResidentBadge resident={r}/>
                             </button>
                           ))}
                         </div>
@@ -21280,6 +21283,7 @@ function ScheduleCalendarView({ dates, residents, sched, coverageByDate, areaFil
         </div>
       </div>
     </div>
+    </>
   );
 }
 
@@ -21352,13 +21356,15 @@ export function useMonthPager(startDate, endDate, initialMonth) {
 // ScheduleGrid already recomputes via its own useMemo (dates/sched/coverageByDate/residents), so a
 // ScheduleGrid re-render triggered by something this view doesn't care about (e.g. hover state)
 // no longer forces this whole month grid to re-render and re-walk every cell too.
-const MonthCalendarView = React.memo(function MonthCalendarView({ dates, residents, sched, coverageByDate, areaFilter, onChipClick, blockStart, blockEnd }) {
+export const MonthCalendarView = React.memo(function MonthCalendarView({ dates, residents, sched, coverageByDate, areaFilter, onChipClick, blockStart, blockEnd }) {
   const { months, boundedIdx, setIdx, current, weeks } = useMonthPager(blockStart, blockEnd);
   const blockDateSet = useMemo(() => new Set(dates), [dates]);
 
   if (!current) return <p className="text-sm text-gray-400 italic">Set block dates to see the month view.</p>;
 
   return (
+    <>
+    <ResidentBadgeLegend/>
     <div className="border border-gray-200 rounded-xl overflow-hidden shadow-sm">
       <MonthNavHeader months={months} idx={boundedIdx} setIdx={setIdx}/>
       {MONTH_DOW_HEADER}
@@ -21392,7 +21398,7 @@ const MonthCalendarView = React.memo(function MonthCalendarView({ dates, residen
                       <button key={`${r.id}_${sid}`} onClick={()=>onChipClick(r, ds)}
                         className={`block w-full text-[9px] font-medium px-1 py-0.5 rounded truncate text-left ${SHIFT_MAP[sid]?.chip}`}
                         title={`${sid} — ${r.lastName}, ${r.firstName}`}>
-                        {r.lastName} · {sid}
+                        {r.lastName}<ResidentBadge resident={r}/> · {sid}
                       </button>
                     ))}
                     {assignments.length > MONTH_CELL_CHIP_CAP && (
@@ -21406,6 +21412,7 @@ const MonthCalendarView = React.memo(function MonthCalendarView({ dates, residen
         </div>
       ))}
     </div>
+    </>
   );
 });
 
