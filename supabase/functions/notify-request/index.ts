@@ -13,18 +13,23 @@
 // with attacker-controlled dates/reason/decision_note — to a real resident or the chief, using
 // this project's own Resend account. WEBHOOK_SECRET closes that: the Database Webhook is
 // configured (see webhooks.sql) to send it as a custom header, and this function rejects any
-// request that doesn't present it, before touching Resend or the service-role key.
+// request that doesn't present it, before touching Resend or the service-role key. An unset
+// (empty) WEBHOOK_SECRET refuses every request.
 
 const RESEND_API_KEY = Deno.env.get('RESEND_API_KEY')!;
 const CHIEF_EMAIL = Deno.env.get('CHIEF_EMAIL')!;
-const WEBHOOK_SECRET = Deno.env.get('WEBHOOK_SECRET')!;
+const WEBHOOK_SECRET = Deno.env.get('WEBHOOK_SECRET') ?? '';
 const FROM_EMAIL = 'requests@resend.dev'; // replace with a verified sending domain once set up in Resend
 
+if (!WEBHOOK_SECRET) console.error('WEBHOOK_SECRET is not set: every request will be refused');
+
 // Constant-time secret check: hash both sides to equal length, then compare without early exit.
+// An empty expected or missing supplied value fails at once (leaks nothing about the secret).
 async function secretMatches(supplied: string | null, expected: string): Promise<boolean> {
+  if (!expected || !supplied) return false;
   const enc = new TextEncoder();
   const [a, b] = await Promise.all([
-    crypto.subtle.digest('SHA-256', enc.encode(supplied ?? '')),
+    crypto.subtle.digest('SHA-256', enc.encode(supplied)),
     crypto.subtle.digest('SHA-256', enc.encode(expected)),
   ]);
   const x = new Uint8Array(a);
@@ -44,14 +49,16 @@ async function sendEmail(to: string, subject: string, text: string) {
       body: JSON.stringify({ from: FROM_EMAIL, to, subject, text }),
     });
     if (!res.ok) {
-      // Log status + a body snippet only (never the recipient, subject or text).
-      let body = '';
+      // Log status + the provider's error name only: never the recipient, subject, text or the
+      // provider's message (which can echo an address).
+      let name = 'unknown';
       try {
-        body = (await res.text()).slice(0, 300);
+        const parsed = await res.json();
+        if (typeof parsed?.name === 'string') name = parsed.name.slice(0, 60);
       } catch {
-        body = '(body unreadable)';
+        // unreadable body: keep 'unknown'
       }
-      console.error('Resend rejected email:', res.status, body);
+      console.error('Resend rejected email:', res.status, name);
     }
   } catch (err) {
     console.error('Resend send failed:', err);
@@ -87,7 +94,10 @@ Deno.serve(async (req) => {
     // The Edge Function doesn't have the resident's email directly on this row — look it up via
     // the profiles table (service-role key, bypasses RLS, since this runs server-side).
     let residentEmail: unknown;
-    try {
+    const rid = record.resident_id;
+    const ridOk = (typeof rid === 'string' && rid !== '') || (typeof rid === 'number' && Number.isFinite(rid));
+    if (!ridOk) console.error('Decision update without resident_id: no email sent');
+    else try {
       const profileRes = await fetch(
         `${Deno.env.get('SUPABASE_URL')}/rest/v1/profiles?resident_id=eq.${encodeURIComponent(record.resident_id)}&select=email`,
         { headers: { apikey: Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, Authorization: `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}` } }
