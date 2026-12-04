@@ -34,13 +34,25 @@ async function secretMatches(supplied: string | null, expected: string): Promise
   return diff === 0;
 }
 
+const datesText = (d: unknown) => (Array.isArray(d) ? d.join(', ') : '');
+
 async function sendEmail(to: string, subject: string, text: string) {
   try {
-    await fetch('https://api.resend.com/emails', {
+    const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${RESEND_API_KEY}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ from: FROM_EMAIL, to, subject, text }),
     });
+    if (!res.ok) {
+      // Log status + a body snippet only (never the recipient, subject or text).
+      let body = '';
+      try {
+        body = (await res.text()).slice(0, 300);
+      } catch {
+        body = '(body unreadable)';
+      }
+      console.error('Resend rejected email:', res.status, body);
+    }
   } catch (err) {
     console.error('Resend send failed:', err);
   }
@@ -50,32 +62,50 @@ Deno.serve(async (req) => {
   if (!(await secretMatches(req.headers.get('x-webhook-secret'), WEBHOOK_SECRET))) {
     return new Response('unauthorized', { status: 401 });
   }
-  const payload = await req.json();
-  const { type, table, record, old_record } = payload;
+  let payload: unknown;
+  try {
+    payload = await req.json();
+  } catch {
+    return new Response('bad request', { status: 400 });
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return new Response('bad request', { status: 400 });
+  }
+  const { type, table, record, old_record } = payload as Record<string, any>;
   if (table !== 'day_off_requests') return new Response('ignored', { status: 200 });
+  if (!record || typeof record !== 'object') return new Response('ignored', { status: 200 });
 
   if (type === 'INSERT' && record.status === 'pending') {
     await sendEmail(
       CHIEF_EMAIL,
       'New day-off request submitted',
-      `A new day-off request needs review.\nDates: ${record.dates.join(', ')}\nReason: ${record.reason || '(none given)'}`
+      `A new day-off request needs review.\nDates: ${datesText(record.dates)}\nReason: ${record.reason || '(none given)'}`
     );
   }
 
-  if (type === 'UPDATE' && old_record.status === 'pending' && (record.status === 'approved' || record.status === 'denied')) {
+  if (type === 'UPDATE' && old_record?.status === 'pending' && (record.status === 'approved' || record.status === 'denied')) {
     // The Edge Function doesn't have the resident's email directly on this row — look it up via
     // the profiles table (service-role key, bypasses RLS, since this runs server-side).
-    const profileRes = await fetch(
-      `${Deno.env.get('SUPABASE_URL')}/rest/v1/profiles?resident_id=eq.${encodeURIComponent(record.resident_id)}&select=email`,
-      { headers: { apikey: Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, Authorization: `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}` } }
-    );
-    const profiles = await profileRes.json();
-    const residentEmail = profiles?.[0]?.email;
-    if (residentEmail) {
+    let residentEmail: unknown;
+    try {
+      const profileRes = await fetch(
+        `${Deno.env.get('SUPABASE_URL')}/rest/v1/profiles?resident_id=eq.${encodeURIComponent(record.resident_id)}&select=email`,
+        { headers: { apikey: Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, Authorization: `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}` } }
+      );
+      if (!profileRes.ok) {
+        console.error('Profile lookup failed:', profileRes.status);
+      } else {
+        const profiles = await profileRes.json();
+        residentEmail = profiles?.[0]?.email;
+      }
+    } catch (err) {
+      console.error('Profile lookup threw:', err instanceof Error ? err.name : 'error');
+    }
+    if (typeof residentEmail === 'string' && residentEmail) {
       await sendEmail(
         residentEmail,
         `Your day-off request was ${record.status}`,
-        `Dates: ${record.dates.join(', ')}\n${record.decision_note ? `Note from the chief: ${record.decision_note}` : ''}`
+        `Dates: ${datesText(record.dates)}\n${record.decision_note ? `Note from the chief: ${record.decision_note}` : ''}`
       );
     }
   }
