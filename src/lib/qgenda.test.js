@@ -352,13 +352,17 @@ describe('QGENDA_TASKS ground truth', () => {
     const h12 = n => (n % 12 === 0 ? 12 : n % 12);
     const ampm = n => (n % 24 < 12 ? 'a' : 'p');
     const stamp = n => `${h12(n)}${ampm(n)}`;
+    let checked = 0;
     for (const s of SHIFTS) {
       const name = QGENDA_TASKS[s.id];
       if (typeof name !== 'string') continue;            // 12h ids, TRAUMA-D function
-      const m = /(d{1,2}[ap])-(d{1,2}[ap])$/.exec(name);
+      const m = /(\d{1,2}[ap])-(\d{1,2}[ap])$/.exec(name);
       if (!m) continue;                                  // the two Trauma tasks carry no hours
       const t = SHIFT_TIMING[s.id];
       expect(`${m[1]}-${m[2]}`).toBe(`${stamp(t.startH)}-${stamp(t.startH + t.durationH)}`);
+      checked++;
     }
+    // Guards the regex itself: without `\d` it matched nothing and this test asserted nothing.
+    expect(checked).toBe(14);
   });
 });
