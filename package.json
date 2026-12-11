@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vitest"
+    "test": "vitest",
+    "test:parity": "node scripts/test-parity.mjs"
   },
   "dependencies": {
     "@fontsource/barlow": "^5.1.0",
