@@ -8,7 +8,7 @@ EM residency shift scheduler (UH Emergency Medicine). Builds/validates resident 
 - `npm test` (vitest, ~1900 tests; 5 skipped files = solver/env-gated, need Python); one file: `npx vitest run src/lib/qgenda.test.js`. Slow host (Pi): `TEST_TIME_SCALE=3 npm test`.
 - No ESLint; `ResidentScheduler.jsx` UI/tabs untested — verify via `npm run dev` + generate/export a sample.
 - Baselines: `UPDATE_QUALITY_BASELINE=1 npm test` (refuses worse unless `FORCE_QUALITY_BASELINE=1`); one `qualityBaseline.<variant>.json` per variant — **don't recombine**; run them ONE AT A TIME for timing; heavy multi-seed tests must be `async` and yield per seed.
-- Solver parity: `SOLVER_PARITY=1 npx vitest run src/lib/solverParity.test.js` (bash) or `$env:SOLVER_PARITY=1; ...` (PowerShell); no npm script.
+- Solver parity: `npm run test:parity` (bash and PowerShell; `scripts/test-parity.mjs` sets `SOLVER_PARITY=1`, runs `src/lib/solverParity.test.js`, needs `solver-service/.venv`). Other SOLVER_PARITY-gated files: `SOLVER_PARITY=1 npx vitest run <file>` (bash) or `$env:SOLVER_PARITY=1; ...` (PowerShell).
 - Netlify deploys master (residentscheduling.netlify.app). Supabase SQL: `npx supabase db query --linked -f <file>` (CLI not on PATH); `--linked` follows `supabase/.temp/`, NOT the dashboard's selected project.
 
 ## Layout & stack (full text: ref "Commands, layout, stack")
