@@ -384,8 +384,9 @@ def _configure_solver(payload: Payload, allow_repair_hint: bool = True) -> cp_mo
     single-worker (`numWorkers: 1`, as every existing test payload sets)
     solve remains exactly reproducible as before.
 
-    `allow_repair_hint=False` (used only by `_solve_staged`'s per-stage
-    solves): OR-Tools 9.15's multi-worker search hits a native
+    `allow_repair_hint=False` (used by `_solve_staged`'s per-stage solves and,
+    since 2026-12-15, `run_pass2`, whose model the conflict probe has already
+    solved): OR-Tools 9.15's multi-worker search hits a native
     `CHECK failed: heuristics.fixed_search != nullptr` abort when a CpSolver
     with `repair_hint=True` solves a model, and that SAME model (mutated --
     a new bound + new hints) is solved AGAIN afterward, even by a brand-new
@@ -1341,8 +1342,16 @@ def run_pass2(payload: Payload, deadline: Deadline = None) -> SolveResult:
     # objective, see elastic.py's module docstring) is a different,
     # orthogonal lexicographic ladder from betterQuality's -- staging BOTH
     # ladders in one solve is real design work left for a future round; the
-    # warm-start hint (`_configure_solver`/`apply_hint`) still applies here.
-    solver = _configure_solver(payload)
+    # warm-start hint (`apply_hint`, a plain soft AddHint) still applies here.
+    # repair_hint is NEVER set (2026-12-15): `_run_conflict_probe` above has
+    # already solved this SAME elastic model, and a repair_hint solve of a
+    # model that is solved more than once is exactly OR-Tools 9.15's native
+    # `CHECK failed: heuristics.fixed_search != nullptr` abort (see
+    # `_configure_solver`). An abort kills the whole solver server process,
+    # every running job with it. Reproduced on warm-started payloads whose
+    # pass 1 ran out of stage-1 time (16 workers, intermittent); with
+    # repair_hint off the same payloads return RELAXED.
+    solver = _configure_solver(payload, allow_repair_hint=False)
     solver.parameters.max_time_in_seconds = max(PASS2_HARD_FLOOR_SECONDS, deadline.cap(payload.config.max_time_seconds))
 
     t0 = time.time()
