@@ -411,3 +411,19 @@ Decisions: no default changes. All the knobs stay opt-in.
 | tiersAll | 0 / 7 / [0,0,0,1400.8] | 0 / 6 / [0,0,0,1528.0] | 0 / 6 / [0,0,0,1446.7] |
 
 `k1w16` goes 3W/0L at 300 s and 7W/2L across both budgets, so **auto portfolio is now off** (`AUTO_PORTFOLIO_MIN_WORKERS = None`, absent `config.portfolio` = K=1). The 2026-10-30 K=2 basis was one real-block run made before outer LNS was default-on. `tiersAll` goes 2W/1L at 300 s and 4W/5L overall, so it stays opt-in.
+
+## Moved from solver-service/CLAUDE.md (2026-12-16): Round 2 / Round 3 bench history
+
+### Round 2 options (benched 2026-11-24/25; rounds round2a, round2s, round2c; Mac + PicklePower, 5 min, 3 grids)
+None of `subStallSeconds` / `chooser` / `growOnSuccess` / `rankStallSeconds` cleared 3 of 4 seeds per grid and machine. `outerLns.subStallAdaptive` (+ `subStallOffBelow` 0.45, `subStallOnAt` 0.60, `subStallWindow` 12; `StallRuleGate` in `lns_outer.py`) switches the stall rule off by rolling win rate: 31 of 48 over 8 seeds, 2-3% on rough grids, inside seed noise (a seed swings q@300 by up to 7%); window 24 no better (10 of 24). All stay OFF.
+
+### Round 3 (2026-11-28)
+Measured on the Mac (accepted grid, 300 s): presolve is 17% of sub-solve time and step preparation 18 ms, so a reduced per-step model is not worth building (`reducedModel` stays a parsed no-op). PicklePower (8 workers): presolve is 29% of sub-solve time.
+Details of the options: `report.outerLns.curve` (rows `[t, errors, blocking, rank, rest, quality]`, default on, cap 2000) and per-step timing fields; `outerLns.timingProbe: N` splits presolve from search on every Nth sub-solve (`report.timing.lnsPresolveSeconds`/`lnsSearchSeconds`/`lnsProbedSteps`); `outerLns.subParams` = CP-SAT parameters for sub-solves only (validated like `satParams`, bad set rejects the request). Optional neighbourhoods, appended last in `OPTIONAL_NEIGHBORHOODS`: `coverageMiss` (only while a coverage slack is above 0; dedicated clone minimising `LNS_TIER_SCALE * rank + quality`; tier bounds on every clone re-tightened in place after an accept) and `crossover` (`outerLns.crossover.solutions`, cap 3, frees resident-days that differ from the incumbent, minus locked / out-of-scope / `keepCells`, cap 40% of x). With neither asked for the chooser sees the unfiltered set (no extra rng draws).
+
+Benched 2026-11-28 to 30 (Mac, 3 grids x 6 seeds x 300 s, 18 pairs per setting; nothing passed, all stay OFF):
+- Identical control against itself 7 wins / 11 losses, per-grid median gap up to 7% (noise floor).
+- `subParams` `cp_model_probing_level:0` / `max_presolve_iterations:1` / both cut sub-solve presolve from 15 s to 5-9 s per run and scored level (10/8, 9/9, 9/9), so step set-up is not the bottleneck.
+- `num_violation_ls:4` 8/10; `feasibility_jump_linearization_level:0` 8/10.
+- `exploit_best_solution` won time-averaged quality 16/2 (p 0.001) but only before outer LNS starts: level at 60/120/180 s and at the end (10/8), level inside the LNS window (9/9), 1/3 on PicklePower, so no default.
+- `crossover` (12 pairs on PicklePower): fires and accepts (5-12 of 12-16 tries) but ends level with control (3/3). `coverageMiss` never fired because no bench grid has a coverage miss (untested, not failed).
