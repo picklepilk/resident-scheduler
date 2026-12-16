@@ -121,6 +121,8 @@ import { worstRollingWeek, buildDailyContributions, weeklyCapBreachAt, grHoursOn
 import { shiftOverlapsJeopardyWindow, scheduleHitsJeopardyWindow } from './lib/jeopardyWindow.js';
 import { summarizeSlotBlockers } from './lib/unfilledExplainer.js';
 import { applyScenario, compareResultSets } from './lib/whatIf.js';
+import { Spinner, DoneCheck, Sk, Placeholders, SmoothButton } from './components/SmoothButton.jsx';
+import { useAction } from './lib/useAction.js';
 import { addToastEntry, clearToastHistory, formatToastAge } from './lib/toastHistory.js';
 import { keysToClearOnSignOut } from './lib/signOutCleanup.js';
 import { createIdleTimer, DEFAULT_IDLE_TIMEOUT_MINUTES } from './lib/idleTimer.js';
@@ -10778,14 +10780,15 @@ const BUTTON_SIZES = {
   sm: 'px-2.5 py-1.5 text-xs',
   md: 'px-3 py-1.5 text-sm',
 };
-function Button({ variant = 'secondary', size = 'md', icon: Icon, children, className = '', ...rest }) {
+function Button({ variant = 'secondary', size = 'md', icon: Icon, children, className = '', busy = false, busyLabel, disabled, ...rest }) {
   return (
     <button
       className={`inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed ${BUTTON_VARIANTS[variant] || BUTTON_VARIANTS.secondary} ${BUTTON_SIZES[size] || BUTTON_SIZES.md} ${className}`}
+      disabled={disabled || busy} aria-busy={busy || undefined}
       {...rest}
     >
-      {Icon && <Icon size={size === 'sm' ? 13 : 14} />}
-      {children}
+      {busy ? <Spinner size={size === 'sm' ? 13 : 14} /> : Icon && <Icon size={size === 'sm' ? 13 : 14} />}
+      {busy && busyLabel != null ? busyLabel : children}
     </button>
   );
 }
@@ -10995,8 +10998,9 @@ function Toast({ toast, onClose }) {
   if (!toast) return null;
   const s = { amber:'bg-amber-50 border-amber-300 text-amber-800', red:'bg-red-50 border-red-300 text-red-800', green:'bg-green-50 border-green-300 text-green-800' };
   return (
-    <div className={`no-print fixed bottom-6 left-1/2 -translate-x-1/2 z-[200] flex items-center gap-2 px-4 py-3 rounded-lg shadow-lg text-sm font-medium border ${s[toast.tone] || s.amber}`}>
+    <div role={toast.tone === 'red' ? 'alert' : 'status'} className={`sux-enter no-print fixed bottom-6 left-1/2 -translate-x-1/2 z-[200] flex items-center gap-2 px-4 py-3 rounded-lg shadow-lg text-sm font-medium border ${s[toast.tone] || s.amber}`}>
       <span>{toast.msg}</span>
+      {toast.action && <button onClick={()=>{ onClose(); toast.action.run(); }} className="underline underline-offset-2 font-semibold">{toast.action.label}</button>}
       <button onClick={onClose} className="ml-1 opacity-50 hover:opacity-100"><X size={14}/></button>
     </div>
   );
@@ -16008,10 +16012,10 @@ function QGendaRunFinder({ seg, rot, obligation, runs, usedRunIds, onLoadFile, o
           {runs.length === 0 && (
             <div className="space-y-2">
               <p className="text-gray-600">QGenda lists off-service residents as numbered slots, not names. Load the QGenda "Grid By Staff" export (.xlsx) and pick the run of shifts that matches this rotation. Nothing is chosen for you.</p>
-              <button type="button" onClick={() => fileRef.current?.click()} disabled={busy}
+              <SmoothButton onClick={() => fileRef.current?.click()} busy={busy} busyLabel="Reading…"
                 className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-gray-300 rounded-lg text-gray-600 hover:bg-gray-50">
-                <Upload size={12}/> {busy ? 'Reading' : 'Choose QGenda .xlsx'}
-              </button>
+                <Upload size={12}/> Choose QGenda .xlsx
+              </SmoothButton>
               <input ref={fileRef} type="file" accept=".xlsx" onChange={pickFile} className="hidden"/>
             </div>
           )}
@@ -19295,7 +19299,14 @@ function ScheduleGrid({ liveSetup, onNavigateFix, updateAyData, setEmRoster, all
     window.setTimeout(() => setHighlightedRow(r => (r === residentId ? null : r)), 1800);
   }
 
+  // Cells just assigned/cleared show a dashed "settling" outline until the local autosave lands.
+  // Edits are local-first (no per-cell server round trip), so there is nothing to revert; this is
+  // visual feedback only and never touches the saved values.
+  const [settlingCells, setSettlingCells] = useState({});
   function assign(resId,ds,sid,overrideMeta) {
+    const sk = `${resId}|${ds}`;
+    setSettlingCells(m => ({ ...m, [sk]: true }));
+    window.setTimeout(() => setSettlingCells(m => { if (!m[sk]) return m; const n = { ...m }; delete n[sk]; return n; }), 900);
     updateBlockTracked(b=>({...b,schedule:{...b.schedule,[resId]:{...(b.schedule[resId]||{}),[ds]:sid}}}), overrideMeta);
   }
 
@@ -19933,7 +19944,7 @@ function ScheduleGrid({ liveSetup, onNavigateFix, updateAyData, setEmRoster, all
                 hasV?cellIssuesHere.map(labelForIssue).join('; '):'',
                 hasRelaxed?`Rule relaxed by optimizer: ${[...new Set(relaxedHere.map(v=>v.ruleLabel||v.rule))].join(', ')}`:'',
               ].filter(Boolean).join(' — ')}
-              className={`relative group ${dow===1?'border-l-2 border-l-gray-300':''} border-r border-b border-gray-100 ${bg} ${hasError?'ring-1 ring-inset ring-red-400':''} ${hasRelaxed?'outline outline-2 outline-dashed outline-amber-500 -outline-offset-2':''} ${isLocked?'ring-2 ring-inset ring-indigo-400':''} ${isDragOverHere?'ring-2 ring-inset ring-primary':''} ${paintable?'cursor-cell':lockMode?'cursor-default':clickable?'cursor-pointer hover:brightness-95':'cursor-default'} transition-all`}>
+              className={`relative group ${settlingCells[`${res.id}|${ds}`]?'sux-pending':''} ${dow===1?'border-l-2 border-l-gray-300':''} border-r border-b border-gray-100 ${bg} ${hasError?'ring-1 ring-inset ring-red-400':''} ${hasRelaxed?'outline outline-2 outline-dashed outline-amber-500 -outline-offset-2':''} ${isLocked?'ring-2 ring-inset ring-indigo-400':''} ${isDragOverHere?'ring-2 ring-inset ring-primary':''} ${paintable?'cursor-cell':lockMode?'cursor-default':clickable?'cursor-pointer hover:brightness-95':'cursor-default'} transition-all`}>
               {isApprovedOff&&!sid && <div className="absolute inset-0 flex items-center justify-center"><span className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${DAY_MARKERS.OFF.chip}`}>OFF</span></div>}
               {isVacation&&!sid&&!isApprovedOff && <div className="absolute inset-0 flex items-center justify-center"><span className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${DAY_MARKERS.VAC.chip}`}>VAC</span></div>}
               {isJeoBlocked&&!sid&&!isApprovedOff&&!isVacation && <div className="absolute inset-0 flex items-center justify-center"><span className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${DAY_MARKERS.J.chip}`}>J</span></div>}
@@ -20160,7 +20171,7 @@ function ScheduleGrid({ liveSetup, onNavigateFix, updateAyData, setEmRoster, all
                 : genProgress?.phase === 'solver' ? `${genProgress.stages > 0 ? `Stage ${genProgress.stage} of ${genProgress.stages} · ` : ''}${solverElapsed}s of ${approxMinutes(genProgress.budgetSec)}` : null;
               return (<>
                 <div className="w-full h-1.5 rounded-full bg-muted overflow-hidden" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
-                  <div className="h-full rounded-full bg-primary transition-[width] duration-500 ease-out motion-reduce:transition-none" style={{ width: pct + '%' }}/>
+                  <div className="h-full rounded-full bg-primary transition-[width] duration-[400ms] ease-[ease] motion-reduce:transition-none" style={{ width: pct + '%' }}/>
                 </div>
                 {sub && <div className="text-xs text-muted-foreground">{sub}</div>}
               </>);
@@ -24851,7 +24862,16 @@ function SettingsTab({ block, updateBlock, onBlockReset, appSettings, setAppSett
           {!historyOpen ? (
             <Button variant="secondary" size="sm" onClick={loadHistory}>Load version history</Button>
           ) : historyLoading ? (
-            <p className="text-xs text-gray-400">Loading…</p>
+            <Placeholders label="Loading version history">
+              <div className="space-y-1.5">
+                {[0, 1, 2, 3].map(i => (
+                  <div key={i} className="flex items-center justify-between gap-2 border border-gray-100 rounded-lg px-2.5 py-1.5">
+                    <div className="space-y-1.5 flex-1"><Sk w="45%" h={12}/><Sk w="30%" h={10}/></div>
+                    <Sk w={110} h={24}/>
+                  </div>
+                ))}
+              </div>
+            </Placeholders>
           ) : historyError ? (
             <p className="text-xs text-destructive">Could not load history: {historyError} <button className="underline font-medium" onClick={loadHistory}>Retry</button></p>
           ) : historyRows.length === 0 ? (
@@ -24880,7 +24900,7 @@ function SettingsTab({ block, updateBlock, onBlockReset, appSettings, setAppSett
                   return <p className="text-sm text-destructive">{previewError} <button className="underline font-medium" onClick={()=>loadPreviewDiff(previewFor)}>Retry</button></p>;
                 }
                 if (!previewDiff) {
-                  return <p className="text-sm text-gray-400">Loading…</p>;
+                  return <Placeholders label="Loading preview"><div className="space-y-2"><Sk w="80%" h={14}/><Sk w="60%" h={12}/><Sk w="70%" h={12}/></div></Placeholders>;
                 }
                 const diff = previewDiff;
                 return (
@@ -24906,7 +24926,7 @@ function SettingsTab({ block, updateBlock, onBlockReset, appSettings, setAppSett
               actions={
                 <>
                   <Button variant="ghost" size="sm" disabled={restoring} onClick={()=>setRestoreFor(null)}>Cancel</Button>
-                  <Button variant="primary" size="sm" disabled={restoring} onClick={()=>doRestore(restoreFor)}>{restoring ? 'Restoring…' : 'Restore'}</Button>
+                  <Button variant="primary" size="sm" busy={restoring} busyLabel="Restoring…" onClick={()=>doRestore(restoreFor)}>Restore</Button>
                 </>
               }>
               <p>Restores the version saved {new Date(restoreFor.saved_at).toLocaleString()} (v{restoreFor.version}) as a new save — nothing is lost; you can restore a later version again afterward. The app reloads once this completes.</p>
@@ -25458,12 +25478,16 @@ function FeedbackAdminTab() {
   }
 
   async function handleStatusChange(id, status) {
+    // Optimistic: the select shows the new status at once; a failed write puts the old one back
+    // and says so inline (the list is still on screen).
+    const previous = (rows || []).find(r => r.id === id)?.status;
     setBusyId(id);
+    setRows(prev => prev.map(r => (r.id === id ? { ...r, status } : r)));
     try {
       await updateFeedbackStatus(password, id, status);
-      setRows(prev => prev.map(r => (r.id === id ? { ...r, status } : r)));
     } catch (e) {
-      setLoadError(e.message);
+      setRows(prev => prev.map(r => (r.id === id ? { ...r, status: previous } : r)));
+      setLoadError(`Could not update the status. It is back to "${previous}". ${e.message}`);
     } finally {
       setBusyId(null);
     }
@@ -25493,6 +25517,15 @@ function FeedbackAdminTab() {
         </button>
       </div>
       {loadError && <p className="text-sm text-red-500">{loadError}</p>}
+      {!rows && !loadError && (
+        <Placeholders label="Loading feedback">
+          <div className="space-y-2">
+            {[0, 1, 2].map(i => (
+              <div key={i} className="bg-white border border-gray-200 rounded-lg p-3 space-y-2"><Sk w="35%" h={12}/><Sk w="85%" h={14}/><Sk w="55%" h={14}/></div>
+            ))}
+          </div>
+        </Placeholders>
+      )}
       {rows && rows.length === 0 && <p className="text-sm text-gray-400">No feedback yet.</p>}
       <div className="space-y-2">
         {(rows || []).map(r => (
@@ -28511,11 +28544,13 @@ export default function ResidentScheduler({ viewer } = {}) {
   // Convenience: conference data for the current block's AY
   const currentAyConf = ayData[block.academicYear] || DEFAULT_AY_CONF;
 
-  function showToast(msg, tone='amber') {
-    setToast({msg,tone});
+  // `opts.action` = {label, run}: a button inside the toast (e.g. "Try again"); keeps it up longer.
+  function showToast(msg, tone='amber', opts) {
+    const action = opts && opts.action;
+    setToast({msg,tone,action});
     setToastHistory(h => addToastEntry(h, {msg, tone}));
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(()=>setToast(null),5000);
+    toastTimerRef.current = setTimeout(()=>setToast(null),action?10000:5000);
   }
 
   const allResidents = useMemo(()=>composeAllResidents(emRoster,block,blocksHistory,ayData,appSettings),[emRoster,block.emBlockAssignments,block.offServiceResidents,block.startDate,block.endDate,block.academicYear,blocksHistory,ayData,appSettings.targetOverrides]); // eslint-disable-line react-hooks/exhaustive-deps

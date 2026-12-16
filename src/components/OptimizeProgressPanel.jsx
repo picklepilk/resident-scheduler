@@ -41,7 +41,7 @@ export default function OptimizeProgressPanel({ tracker, status, elapsedFallback
       </div>
       <div className="mt-1.5 h-1.5 w-full rounded-full overflow-hidden" style={{ background: 'hsl(var(--muted))' }}
         role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={d.pct} aria-label="Time used">
-        <div className="h-full rounded-full" style={{ width: `${status === 'done' ? 100 : d.pct}%`, background: 'var(--signal)', transition: 'width 1s linear' }}/>
+        <div className="h-full rounded-full" style={{ width: `${status === 'done' ? 100 : d.pct}%`, background: 'var(--signal)', transition: 'width 400ms ease' }}/>
       </div>
       <div className="mt-1 flex flex-wrap gap-x-3 text-[11px] text-muted-foreground">
         <span>{mmss(d.elapsed)} of {mmss(d.budget)}</span>

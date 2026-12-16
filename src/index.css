@@ -672,7 +672,7 @@ body {
 
 /* Optimize status chip (header) + sticky progress pill. Solid colours, no alpha; Triage signal in small doses. */
 .tri-optimize-pill { background: #EEF4F6; }
-.tri-optimize-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 34rem; min-width: 0; padding: 4px 10px; border-radius: 9999px; border: 1px solid #155E75; background: #E3EEF1; color: #155E75; font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.tri-optimize-chip { transition: background-color 400ms ease, color 400ms ease, border-color 400ms ease; display: inline-flex; align-items: center; gap: 6px; max-width: 34rem; min-width: 0; padding: 4px 10px; border-radius: 9999px; border: 1px solid #155E75; background: #E3EEF1; color: #155E75; font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .tri-optimize-chip:focus-visible { outline: 2px solid #155E75; outline-offset: 2px; }
 .tri-optimize-chip-x { border: 0; background: transparent; color: #155E75; font-size: 16px; line-height: 1; padding: 2px 6px; cursor: pointer; }
 .tri-optimize-dot { flex: none; width: 8px; height: 8px; border-radius: 9999px; background: #155E75; }
@@ -690,4 +690,52 @@ body {
   .dark .tri-optimize-dot { background: #5FB6CC; }
   .dark .tri-optimize-dot--done { background: #86EFAC; }
   .dark .tri-optimize-dot--idle { background: #9CA3AF; }
+}
+
+/* ── smooth-ux primitives: motion tokens, press, busy, spinner, skeleton, eased progress ──
+   Screen only (print/PDF untouched). Transform/opacity only; `scale` property (not `transform`)
+   so buttons that centre themselves with a translate transform keep it. */
+:root {
+  --t-press: 80ms;
+  --t-fast: 150ms;
+  --t-base: 200ms;
+  --t-bar: 400ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@media screen {
+  button, [role="button"] { transition: scale 120ms var(--ease-out), background-color var(--t-fast) ease, border-color var(--t-fast) ease, color var(--t-fast) ease, opacity var(--t-fast) ease; }
+  button:active:not(:disabled):not([aria-busy="true"]),
+  [role="button"]:active:not([aria-disabled="true"]):not([aria-busy="true"]) { scale: 0.97; transition-duration: var(--t-press); }
+  /* Busy is not disabled: full strength, progress cursor. */
+  button[aria-busy="true"], button[aria-busy="true"]:disabled { opacity: 1 !important; cursor: progress; }
+}
+.sux-spin { width: 14px; height: 14px; flex-shrink: 0; animation: sux-spin 0.7s linear infinite; }
+@keyframes sux-spin { to { transform: rotate(360deg); } }
+.sux-pop { animation: sux-pop var(--t-base) var(--ease-out); }
+@keyframes sux-pop { from { opacity: 0; transform: scale(0.6); } to { opacity: 1; transform: none; } }
+.sux-btn-inner { display: inline-flex; align-items: center; justify-content: center; gap: 0.375rem; }
+/* Skeleton block: the sweep is a translated pseudo-element, never an animated background-position. */
+.sux-sk { position: relative; overflow: hidden; background: hsl(var(--muted)); border-radius: 6px; flex-shrink: 0; }
+.sux-sk::after { content: ""; position: absolute; inset: 0; transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, hsl(var(--card) / 0.65), transparent);
+  animation: sux-sweep 1.4s ease-in-out infinite; }
+@keyframes sux-sweep { to { transform: translateX(100%); } }
+@keyframes sux-breathe { 50% { opacity: 0.45; } }
+/* Eased progress bars between polls, status chip colour fades. */
+.sux-bar { transition: width var(--t-bar) ease; }
+.sux-chip { transition: background-color var(--t-bar) ease, color var(--t-bar) ease, border-color var(--t-bar) ease; }
+/* Optimistic cell/row waiting on the server: dashed outline, flashes red if reverted. */
+.sux-pending { outline: 2px dashed hsl(var(--primary) / 0.7); outline-offset: -2px; }
+.sux-revert { animation: sux-revert 900ms ease-out; }
+@keyframes sux-revert { 0%, 60% { outline: 2px solid hsl(var(--destructive)); outline-offset: -2px; background-color: hsl(var(--destructive) / 0.18); } 100% { outline-color: transparent; } }
+.sux-enter { animation: sux-enter var(--t-base) var(--ease-out); }
+@keyframes sux-enter { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  button, [role="button"] { transition-property: background-color, border-color, color, opacity; }
+  button:active:not(:disabled), [role="button"]:active { scale: none !important; }
+  .sux-pop, .sux-enter, .sux-revert { animation-duration: 0.01ms !important; }
+  .sux-bar, .sux-chip { transition-duration: 0.01ms !important; }
+  /* Work in progress must still show: movement becomes a slow fade. */
+  .sux-spin, .sux-sk::after { animation: sux-breathe 1.6s ease-in-out infinite !important; }
+  .sux-sk::after { transform: none !important; }
 }

@@ -7,6 +7,7 @@ import RequestList from './residentRequests/RequestList';
 import { formatResidentName, groupByBlock } from './residentRequests/blockLookup';
 import { holidayNameForDateAnyAy } from './lib/holidays.js';
 import { wasDecisionApplied, DECISION_STALE_MESSAGE } from './lib/decideGuard.js';
+import { Sk, Placeholders, SmoothButton } from './components/SmoothButton.jsx';
 
 // Admin-only tab inside the main scheduler. AppGate has already established the viewer is an
 // admin before this ever mounts, so the session/role checks below are defence in depth rather
@@ -238,10 +239,12 @@ function ApprovalQueue({ emRoster, setEmRoster, blocks, session, onRequestsChang
   const [requests, setRequests] = useState([]);
   const [noteDraft, setNoteDraft] = useState({});
   const [error, setError] = useState(null);
+  const [loaded, setLoaded] = useState(false); // first read done: until then show a skeleton, not "Nothing pending."
 
   async function loadRequests() {
     const { data } = await supabase.from('day_off_requests').select('id, resident_id, dates, reason, status, decision_note, submitted_at').order('submitted_at', { ascending: true });
     setRequests(data || []);
+    setLoaded(true);
   }
   // Reloads on mount AND whenever the parent bumps refreshSignal — the latter fires after
   // ViewAsPanel files a request on a resident's behalf, so a newly-filed pending request shows up
@@ -257,6 +260,15 @@ function ApprovalQueue({ emRoster, setEmRoster, blocks, session, onRequestsChang
     if (demoMode) { showToast?.('Exit the demo sandbox first.', 'red'); return; }
     const note = noteDraft[req.id] || null;
     const decidedAt = new Date().toISOString();
+    // Optimistic: the request leaves Pending at once. On a failed write it is put back and a toast
+    // (the buttons are gone, so inline would be invisible) offers "Try again".
+    const priorRequests = requests;
+    setRequests(rs => rs.map(r => r.id === req.id ? { ...r, status, decision_note: note } : r));
+    const putBack = (msg) => {
+      setRequests(rs => rs.some(r => r.id === req.id && r.status === 'pending') ? rs : rs.map(r => r.id === req.id ? (priorRequests.find(x => x.id === req.id) || r) : r));
+      if (showToast) showToast(msg, 'red', { action: { label: 'Try again', run: () => decide(req, status) } });
+      else setError(msg);
+    };
     // Check the write's own error rather than assuming success — an RLS denial, expired session,
     // or network blip must not update local approvedDatesOff/UI state while the database write
     // itself never took effect (that desync is exactly what the code review flagged).
@@ -265,9 +277,10 @@ function ApprovalQueue({ emRoster, setEmRoster, blocks, session, onRequestsChang
     const { data: updatedRows, error: updateError } = await supabase.from('day_off_requests').update({
       status, decision_note: note, decided_at: decidedAt, decided_by: session.user.id,
     }).eq('id', req.id).eq('status', 'pending').select('id');
-    if (updateError) { setError(updateError.message); return; }
+    if (updateError) { putBack(`Could not ${status === 'approved' ? 'approve' : 'deny'} the request. It is back in Pending. ${updateError.message}`); return; }
     if (!wasDecisionApplied(updatedRows)) {
-      setError(DECISION_STALE_MESSAGE);
+      // Nothing to retry: someone else already decided it. Reload shows the real state.
+      if (showToast) showToast(DECISION_STALE_MESSAGE, 'red'); else setError(DECISION_STALE_MESSAGE);
       loadRequests();
       return;
     }
@@ -303,7 +316,18 @@ function ApprovalQueue({ emRoster, setEmRoster, blocks, session, onRequestsChang
       <div>
         <p className="font-display text-sm font-semibold uppercase tracking-wide text-gray-800 mb-2">Pending ({pending.length})</p>
         {error && <p className="text-xs text-red-600 mb-2">{error}</p>}
-        {pending.length === 0 && <p className="text-sm text-gray-400">Nothing pending.</p>}
+        {!loaded && (
+          <Placeholders label="Loading requests">
+            <div className="space-y-2">
+              {[0, 1, 2].map(i => (
+                <div key={i} className="bg-white border border-gray-200 rounded-lg p-3 space-y-2">
+                  <Sk w="40%" h={14}/><Sk w="65%" h={12}/><Sk h={30}/>
+                </div>
+              ))}
+            </div>
+          </Placeholders>
+        )}
+        {loaded && pending.length === 0 && <p className="text-sm text-gray-400">Nothing pending.</p>}
         <div className="space-y-4">
           {pendingGroups.map(group => (
             <div key={group.label}>
@@ -364,6 +388,7 @@ function ApprovalQueue({ emRoster, setEmRoster, blocks, session, onRequestsChang
 // nothing here even if this component somehow rendered for one).
 function AdminManagement({ session, emRoster, profiles, onProfileChanged, demoMode }) {
   const [busyId, setBusyId] = useState(null);
+  const [busyRole, setBusyRole] = useState(null);
   const [error, setError] = useState(null);
 
   if (demoMode) {
@@ -382,7 +407,7 @@ function AdminManagement({ session, emRoster, profiles, onProfileChanged, demoMo
   }
 
   async function setRole(profile, newRole) {
-    setBusyId(profile.id);
+    setBusyId(profile.id); setBusyRole(newRole);
     const { error: updateError } = await supabase.from('profiles').update({ role: newRole }).eq('id', profile.id);
     setBusyId(null);
     if (updateError) { setError(updateError.message); return; }
@@ -405,20 +430,22 @@ function AdminManagement({ session, emRoster, profiles, onProfileChanged, demoMo
               <div key={p.id} className="flex items-center justify-between flex-wrap gap-2 text-xs bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
                 <p className="text-gray-800 min-w-0 break-all">{p.email}</p>
                 <div className="flex gap-1.5 flex-wrap">
-                  <button
+                  <SmoothButton
                     onClick={() => setRole(p, ROLE.RESIDENT)}
                     disabled={busyId === p.id}
+                    busy={busyId === p.id && busyRole === ROLE.RESIDENT} busyLabel="Saving…"
                     className="text-xs font-medium rounded-md px-2.5 py-1 border border-gray-300 disabled:opacity-40"
                   >
-                    {busyId === p.id ? 'Saving…' : 'Approve'}
-                  </button>
-                  <button
+                    Approve
+                  </SmoothButton>
+                  <SmoothButton
                     onClick={() => setRole(p, ROLE.ADMIN)}
                     disabled={busyId === p.id}
+                    busy={busyId === p.id && busyRole === ROLE.ADMIN} busyLabel="Saving…"
                     className="text-xs font-medium rounded-md px-2.5 py-1 border border-gray-300 disabled:opacity-40"
                   >
                     Approve as admin
-                  </button>
+                  </SmoothButton>
                 </div>
               </div>
             ))}
@@ -432,13 +459,14 @@ function AdminManagement({ session, emRoster, profiles, onProfileChanged, demoMo
               <p className="text-gray-800 break-all">{p.email} {p.id === session.user.id && <span className="text-gray-400">(you)</span>}</p>
               <p className="text-gray-400">{p.role} · {residentLabel(p.resident_id)}</p>
             </div>
-            <button
+            <SmoothButton
               onClick={() => setRole(p, p.role === ROLE.ADMIN ? ROLE.RESIDENT : ROLE.ADMIN)}
               disabled={p.id === session.user.id || busyId === p.id}
+              busy={busyId === p.id} busyLabel="Saving…"
               className="text-xs font-medium rounded-md px-3 py-1.5 border border-gray-300 disabled:opacity-40"
             >
-              {busyId === p.id ? 'Saving…' : p.role === ROLE.ADMIN ? 'Revoke admin' : 'Make admin'}
-            </button>
+              {p.role === ROLE.ADMIN ? 'Revoke admin' : 'Make admin'}
+            </SmoothButton>
           </div>
         ))}
       </div>
