@@ -121,7 +121,7 @@ import { worstRollingWeek, buildDailyContributions, weeklyCapBreachAt, grHoursOn
 import { shiftOverlapsJeopardyWindow, scheduleHitsJeopardyWindow } from './lib/jeopardyWindow.js';
 import { summarizeSlotBlockers } from './lib/unfilledExplainer.js';
 import { applyScenario, compareResultSets } from './lib/whatIf.js';
-import { Spinner, DoneCheck, Sk, Placeholders, SmoothButton } from './components/SmoothButton.jsx';
+import { Spinner, Sk, Placeholders, SmoothButton } from './components/SmoothButton.jsx';
 import { useAction } from './lib/useAction.js';
 import { addToastEntry, clearToastHistory, formatToastAge } from './lib/toastHistory.js';
 import { keysToClearOnSignOut } from './lib/signOutCleanup.js';
@@ -25286,7 +25286,6 @@ function FeedbackWidget({ page, showToast }) {
   const [message, setMessage] = useState('');
   const [mine, setMine] = useState([]);
   const [unavailable, setUnavailable] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
   const [signedIn, setSignedIn] = useState(false);
 
   useEffect(() => {
@@ -25309,19 +25308,20 @@ function FeedbackWidget({ page, showToast }) {
   async function handleSubmit() {
     if (!signedIn) { showToast('Sign in to send feedback', 'red'); return; }
     if (!message.trim()) { showToast('Please describe the issue or idea first', 'red'); return; }
-    setSubmitting(true);
     try {
-      await submitFeedback({ type, message: message.trim(), page });
-      showToast('Thanks — feedback sent', 'green');
-      reset();
-      setOpen(false);
+      await send.run();
     } catch (e) {
       if (isFeedbackUnavailable(e)) { setUnavailable(true); showToast(FEEDBACK_UNAVAILABLE_MSG, 'amber'); }
       else showToast(`Could not send feedback: ${e.message}`, 'red');
-    } finally {
-      setSubmitting(false);
     }
   }
+  // Busy while sending; a double click is dropped. No done state: the modal closes on success.
+  const send = useAction(async () => {
+    await submitFeedback({ type, message: message.trim(), page });
+    showToast('Thanks — feedback sent', 'green');
+    reset();
+    setOpen(false);
+  }, { doneMs: 0 });
 
   return (
     <>
@@ -25356,10 +25356,10 @@ function FeedbackWidget({ page, showToast }) {
             </div>
             <div className="flex justify-end gap-2 pt-1">
               <button onClick={() => { setOpen(false); reset(); }} className="px-3 py-1.5 text-sm bg-gray-100 hover:bg-gray-200 rounded-lg text-gray-700">Cancel</button>
-              <button onClick={handleSubmit} disabled={submitting || !signedIn}
+              <SmoothButton onClick={handleSubmit} disabled={!signedIn} busy={send.busy} busyLabel="Sending…"
                 className="px-3 py-1.5 text-sm bg-primary hover:bg-primary/90 disabled:opacity-50 text-white rounded-lg font-medium">
-                {submitting ? 'Sending…' : 'Send'}
-              </button>
+                Send
+              </SmoothButton>
             </div>
             {mine.length > 0 && (
               <div className="border-t border-gray-100 pt-3">
@@ -29169,11 +29169,11 @@ export default function ResidentScheduler({ viewer } = {}) {
             PLAYGROUND{activePgMeta?.name ? `: ${activePgMeta.name}` : ''} — the real schedule isn't affected.
           </span>
           <div className="flex items-center gap-2 flex-none">
-            <button onClick={requestPromote} disabled={!canPromote || promoting}
+            <SmoothButton onClick={requestPromote} disabled={!canPromote || promoting} busy={promoting && !promoteConfirm} busyLabel="Loading real schedule…"
               title={canPromote ? 'Replace the matching real block\'s schedule with this one (typed confirm, undoable via Version History)' : "Needs cloud sync for the undo-safety of Version History — not available in local-only mode"}
               className="text-xs font-medium px-2.5 py-1 rounded-md bg-white/20 hover:bg-white/30 disabled:opacity-50">
               Use this schedule for real…
-            </button>
+            </SmoothButton>
             <button onClick={openPlaygroundManager} className="text-xs font-medium px-2.5 py-1 rounded-md bg-white/20 hover:bg-white/30">Manage</button>
             <button onClick={exitPlayground} className="text-xs font-medium px-2.5 py-1 rounded-md bg-white/20 hover:bg-white/30">Exit</button>
           </div>
@@ -29262,7 +29262,7 @@ export default function ResidentScheduler({ viewer } = {}) {
             actions={
               <>
                 <Button variant="secondary" size="sm" onClick={() => setPromoteConfirm(null)}>Cancel</Button>
-                <Button variant="danger" size="sm" disabled={promoting || !matches} onClick={confirmPromote}>Replace real schedule</Button>
+                <Button variant="danger" size="sm" disabled={!matches} busy={promoting} busyLabel="Replacing…" onClick={confirmPromote}>Replace real schedule</Button>
               </>
             }>
             <p>
