@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import React, { useLayoutEffect, useRef } from 'react'; // classic JSX runtime under vitest
 
 export function Spinner({ size = 14 }) {
   return (
